@@ -806,6 +806,19 @@ fm_backlog_row_dispatchable() {
   esac
 }
 
+# The refusal text for a non-dispatchable row. A row held for the captain gets
+# the next step, because a bare state dump reads as a dead end and invites a
+# duplicate task for the same work.
+fm_backlog_not_dispatchable_message() {  # <id> <row>
+  local id=$1 row=$2 held
+  held=${row#* }
+  held=${held%% *}
+  case "$held" in
+    no|'') printf 'backlog item %s is not dispatchable in state %s' "$id" "$row" ;;
+    *) printf 'backlog item %s is held for the captain (state %s), so it cannot be dispatched or relaunched yet; if the captain'\''s new words authorize more work on it, record them with bin/fm-captain-hold.sh answer %s --decision-file <path> --release and retry, then re-hold it when done; do not file a new task for the same work' "$id" "$row" "$id" ;;
+  esac
+}
+
 fm_backlog_dispatch_transition() {
   local meta=$1 data=$2 id=$3 state=$4 row row_status
   fm_backlog_record_present "$meta" "task record" "$state" || return 1
@@ -821,7 +834,7 @@ fm_backlog_dispatch_transition() {
   fi
   row=$FM_BACKLOG_ROW_STATE
   if ! fm_backlog_row_dispatchable "$row"; then
-    FM_BACKLOG_TRANSITION_ERROR="backlog item $id is not dispatchable in state $row"
+    FM_BACKLOG_TRANSITION_ERROR=$(fm_backlog_not_dispatchable_message "$id" "$row")
     return 1
   fi
   case "$row" in
