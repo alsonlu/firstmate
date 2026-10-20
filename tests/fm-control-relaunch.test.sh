@@ -3242,6 +3242,56 @@ test_away_branch_relaunch_accepts_existing_dispatchable_items() {
   pass "away supervision relaunches existing In-flight and queued items under the saturated fresh-spawn spend cap"
 }
 
+test_relaunch_refusal_names_the_next_step_for_a_held_item() {
+  local dir out rc=0
+  command -v tasks-axi >/dev/null 2>&1 || {
+    pass "skipped: tasks-axi is not installed, so the backlog transition is inert"
+    return 0
+  }
+  fm_tasks_axi_compatible || {
+    pass "skipped: installed tasks-axi predates ${FM_TASKS_AXI_MIN}, so dispatch refuses automatic backlog transitions"
+    return 0
+  }
+  dir=$(new_case held-hint rl42)
+  add_ship_task "$dir" rl42 claude
+  seed_backlog "$dir" rl42 in_flight
+  FM_HOME="$dir/home" "$ROOT/bin/fm-captain-hold.sh" hold rl42 --reason "research stays open" >/dev/null \
+    || fail "could not hold the fixture item"
+
+  out=$(run_control "$dir" rl42 relaunch --note "more review feedback" 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "a relaunch of a held item should be refused"$'\n'"$out"
+  assert_contains "$out" "held for the captain" "the held refusal did not say the item is held"
+  assert_contains "$out" "fm-captain-hold.sh answer rl42 --decision-file <path> --release" \
+    "the held refusal did not name the answer-and-release step"
+  assert_contains "$out" "do not file a new task" "the held refusal did not discourage a duplicate task"
+  assert_contains "$out" "state in_flight yes" "the held refusal dropped the diagnostic state"
+  pass "relaunch of a held item names the captain-hold answer step"
+}
+
+test_relaunch_refusal_keeps_the_plain_message_for_a_blocked_item() {
+  local dir out rc=0
+  command -v tasks-axi >/dev/null 2>&1 || {
+    pass "skipped: tasks-axi is not installed, so the backlog transition is inert"
+    return 0
+  }
+  fm_tasks_axi_compatible || {
+    pass "skipped: installed tasks-axi predates ${FM_TASKS_AXI_MIN}, so dispatch refuses automatic backlog transitions"
+    return 0
+  }
+  dir=$(new_case blocked-plain rl43)
+  add_ship_task "$dir" rl43 claude
+  seed_backlog "$dir" rl43 in_flight
+  tasks-axi add rl43-dep "dependency" --kind ship --file "$dir/home/data/backlog.md" >/dev/null 2>&1 &&
+    tasks-axi block rl43 --by rl43-dep --file "$dir/home/data/backlog.md" >/dev/null 2>&1 \
+    || fail "could not block the fixture item"
+
+  out=$(run_control "$dir" rl43 relaunch --note "retry" 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "a relaunch of a blocked item should be refused"$'\n'"$out"
+  assert_contains "$out" "is not dispatchable in state" "the blocked refusal lost its plain message"
+  case "$out" in *"held for the captain"*) fail "a blocked item was described as held" ;; esac
+  pass "relaunch of a blocked item keeps the plain not-dispatchable message"
+}
+
 test_exit_and_relaunch_remove_the_dialog_file() {
   local dir out rc
   dir=$(new_case dialog-file-exit rl70)
@@ -3391,3 +3441,5 @@ test_herdr_rebind_failure_from_a_plain_shell_names_the_real_cause
 test_relaunch_reverifies_an_already_in_flight_item_instead_of_rewriting_it
 test_relaunch_moves_a_drifted_item_back_in_flight
 test_away_branch_relaunch_accepts_existing_dispatchable_items
+test_relaunch_refusal_names_the_next_step_for_a_held_item
+test_relaunch_refusal_keeps_the_plain_message_for_a_blocked_item
