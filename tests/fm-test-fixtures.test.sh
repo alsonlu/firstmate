@@ -390,6 +390,53 @@ SH
   pass "shared helpers and runner keep fixture Git off an inherited repository location"
 )
 
+# A Firstmate worker pane exports core.hooksPath through GIT_CONFIG_COUNT for its
+# own project commits. A fixture must not run those hooks, and the entries around
+# it must survive in order.
+test_inherited_hooks_path_is_dropped() (
+  local dir="$TMP_ROOT/git-hooks" hook helper rc
+  mkdir -p "$dir/runner/bin" "$dir/runner/tests" "$dir/hooks"
+  cp "$ROOT/bin/fm-test-run.sh" "$ROOT/bin/fm-timeout-lib.sh" "$dir/runner/bin/"
+  cp "$ROOT/tests/git-config-helpers.sh" "$dir/runner/tests/"
+  for hook in pre-commit commit-msg post-commit post-checkout; do
+    printf '#!/bin/sh\n: > "%s/hook-ran"\nexit 1\n' "$dir" > "$dir/hooks/$hook"
+    chmod +x "$dir/hooks/$hook"
+  done
+  cat > "$dir/setup.sh" <<'SH'
+case_dir=$(mktemp -d "${TMPDIR:-/tmp}/fm-git-hooks.XXXXXX")
+git init -q "$case_dir/repo"
+git -C "$case_dir/repo" -c user.email=t@t -c user.name=t commit -q --allow-empty -m one
+git -C "$case_dir/repo" checkout -q -b other
+[ "$GIT_CONFIG_COUNT" = 2 ]
+[ "$(git -C "$case_dir/repo" config --get fixture.first)" = kept ]
+[ "$(git -C "$case_dir/repo" config --get fixture.input)" = preserved ]
+SH
+  { printf '#!/usr/bin/env bash\nset -eu\n'; cat "$dir/setup.sh"; } > "$dir/runner/tests/fm-test-run.test.sh"
+  chmod +x "$dir/runner/tests/fm-test-run.test.sh"
+
+  for helper in lib herdr-test-safety runner-1 runner-2; do
+    rc=0
+    rm -f "$dir/hook-ran"
+    set -- env GIT_CONFIG_COUNT=3 GIT_CONFIG_KEY_0=fixture.first GIT_CONFIG_VALUE_0=kept \
+      GIT_CONFIG_KEY_1=core.hooksPath GIT_CONFIG_VALUE_1="$dir/hooks" \
+      GIT_CONFIG_KEY_2=fixture.input GIT_CONFIG_VALUE_2=preserved TMPDIR="$dir"
+    case $helper in
+      runner-*)
+        "$@" "$dir/runner/bin/fm-test-run.sh" --jobs "${helper#runner-}" \
+          tests/fm-test-run.test.sh > "$dir/out.log" 2>&1 || rc=$?
+        [ "$rc" != 0 ] || assert_grep 'FM_TEST_SUMMARY total=1 failed=0 skipped_gate=0' "$dir/out.log" \
+          "$helper did not execute the Git fixture" ;;
+      *)
+        # shellcheck disable=SC2016 # expanded by the child bash
+        "$@" bash -eu -c '. "$1"; . "$2"' _ "$ROOT/tests/$helper.sh" "$dir/setup.sh" \
+          > "$dir/out.log" 2>&1 || rc=$? ;;
+    esac
+    [ ! -e "$dir/hook-ran" ] || fail "$helper fixture ran an inherited hooks path: $(cat "$dir/out.log")"
+    [ "$rc" = 0 ] || fail "$helper fixture lost its inherited Git config entries: $(cat "$dir/out.log")"
+  done
+  pass "shared helpers and runner drop an inherited hooks path and keep the other Git config entries"
+)
+
 # A suite started from a Herdr-hosted terminal inherits the launcher's identity,
 # its terminal marker, and a supervisor's home/state overrides. Sourcing the
 # library must leave none of them for a fixture to bind to, and a value a case
@@ -455,6 +502,7 @@ test_inherited_launcher_env_is_cleared() (
 test_git_config_isolation || fail "Git fixture config isolation"
 test_inherited_launcher_env_is_cleared || fail "launcher environment isolation"
 test_inherited_git_location_isolation || fail "Git fixture location isolation"
+test_inherited_hooks_path_is_dropped || fail "Git fixture hooks path isolation"
 test_agent_standin_survives_a_multicall_sleep || fail "agent stand-in multicall case"
 test_touch_epoch_preserves_repeated_dst_hour
 test_no_mistakes_version_constant
