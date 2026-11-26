@@ -459,6 +459,14 @@ The supervision protocol is chosen when the session starts, so create or remove 
 The file is local to each home and is not inherited by secondmate homes.
 [The Codex protocol](supervision-protocols/codex.md) owns the parked operating protocol, and `bin/fm-codex-stop-park.sh` owns version selection, registration, and failure fallback.
 
+## Stay awake (config/stay-awake-off)
+
+On macOS the watcher holds one home-scoped `caffeinate -i` while any non-secondmate task or away record exists, so idle system sleep cannot kill workers' background shells while firstmate is parked.
+It releases the hold when the fleet is idle and when the watcher exits; display sleep, screen lock, and lid-close sleep are unaffected.
+Create the empty, home-local `config/stay-awake-off` file to disable it.
+Without a `caffeinate` binary it does nothing.
+`bin/fm-stay-awake.sh` owns the mechanics.
+
 ## Warm-cache compaction (config/warm-compact)
 
 Create the home-local `config/warm-compact` file to compact an idle Claude primary and the supervision host's engine conversation before their prompt cache expires.
