@@ -3440,6 +3440,31 @@ test_scout_skips_run_lookup() {
   pass "scout skips the run lookup"
 }
 
+# A scout spawned under the pstack contract is not current-state done until
+# its pstack report exists; the refusal tells the worker what to write.
+test_scout_done_without_pstack_report_is_blocked() {
+  reset_fakes
+  local d out report
+  d=$(new_case pstack-scout)
+  make_repo_on_branch "$d/wt" fm/pstack-scout
+  make_fakebin "$d" >/dev/null
+  report="$d/data/pstack-scout/pstack.md"
+  fm_write_meta "$d/state/pstack-scout.meta" "window=fm:fm-pstack-scout" "worktree=$d/wt" \
+    "kind=scout" "harness=claude" "pstack_report=$report"
+  printf 'done: report written\n' > "$d/state/pstack-scout.status"
+  FM_FAKE_BUSY=0
+  arm_idle_record "$d/state" pstack-scout
+  out=$(run_crew_state "$d" pstack-scout)
+  assert_contains "$out" "state: blocked" "a scout done without its pstack report must not read as done"
+  assert_contains "$out" "pstack report missing: write $report" "the refusal must tell the worker what to write"
+  mkdir -p "$d/data/pstack-scout"
+  printf '%s\n' 'pstack:principle-prove-it-works - x - y' 'pstack:principle-fix-root-causes - x - y' \
+    'pstack:principle-laziness-protocol - x - y' > "$report"
+  out=$(run_crew_state "$d" pstack-scout)
+  assert_contains "$out" "state: done" "a scout done with its pstack report must read as done"
+  pass "a pstack-contract scout done is blocked until its report exists"
+}
+
 # (j) torn-down worktree and missing meta are graceful (unknown/none, exit 0)
 test_torn_down_worktree() {
   reset_fakes
@@ -6852,6 +6877,7 @@ test_dead_window_still_reports_terminal_run_step
 test_dead_window_still_reports_active_run_step
 test_no_timeout_uses_perl_bound
 test_scout_skips_run_lookup
+test_scout_done_without_pstack_report_is_blocked
 test_torn_down_worktree
 test_remote_alive_with_log_uses_status_log
 test_remote_alive_idle_is_healthy_not_gone

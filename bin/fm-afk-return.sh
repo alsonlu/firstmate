@@ -26,8 +26,10 @@
 # task record is still live (the recorded PR carries the
 # merge-notification marker bin/fm-pr-lib.sh owns, read from durable records
 # only, never the forge - finished work that owes an ordinary teardown, which
-# is fleet work and so waits for the gate rather than holding it), then what
-# the away session handled, then cost. The health snapshot is taken BEFORE the
+# is fleet work and so waits for the gate rather than holding it), then live
+# tasks that ran unattended without the decision log bin/fm-pstack-lib.sh's
+# brief section requires (flagged, never gated), then what the away session
+# handled, then cost. The health snapshot is taken BEFORE the
 # daemon shutdown so the shutdown itself cannot read as a gap.
 #
 # THE GATE. `blocked:` is the crewmate protocol's firstmate-actionable verb. A
@@ -74,6 +76,9 @@ CONTRACT="$SCRIPT_DIR/fm-afk-contract.sh"
 # Functions only: decodes the stored hold reasons the catch-up listing shows.
 # shellcheck source=bin/fm-hold-reason-lib.sh
 . "$SCRIPT_DIR/fm-hold-reason-lib.sh"
+# Functions only: the decision-log check behind the brief's unattended-work section.
+# shellcheck source=bin/fm-pstack-lib.sh
+. "$SCRIPT_DIR/fm-pstack-lib.sh"
 
 usage() {
   sed -n '2,11p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
@@ -534,7 +539,7 @@ scan_landed_awaiting_cleanup() {  # -> <task>\t<url> rows
 
 render_return_brief() {  # <evidence-file> <blockers-file> <since-epoch> <drain-ok>
   local evidence=$1 blockers=$2 since=$3 drain_ok=$4 now record superseded superseded_at archive_dir stamp
-  local tag task key summary count routine routine_visible captain visible_outcomes live held_err last verb rows status url drained=0 pointer
+  local tag task key summary count routine routine_visible captain visible_outcomes live held_err last verb rows status url drained=0 pointer log
   now=$(date +%s)
   # Where main processes outcomes through the drain's BRANCH OUTCOMES section
   # (the supervision host off Pi, docs/supervision-host.md "Captain outcomes"),
@@ -665,6 +670,18 @@ EOF
   done <<EOF
 $(scan_landed_awaiting_cleanup)
 EOF
+  [ "$count" -gt 0 ] || printf '  (nothing)\n'
+
+  # 5b. unattended without a decision log: a flag for the captain, never a gate.
+  printf 'Unattended without a decision log:\n'
+  count=0
+  for meta in "$STATE"/*.meta; do
+    [ -f "$meta" ] || continue
+    task=$(basename "$meta"); task=${task%.meta}
+    log=$(fm_pstack_decision_log_missing "$meta") || continue
+    count=$((count + 1))
+    printf '  - %s: ran unattended with no decision log at %s\n' "$task" "$log"
+  done
   [ "$count" -gt 0 ] || printf '  (nothing)\n'
 
   # 6. handled while away. Every outcome the away session recorded in the

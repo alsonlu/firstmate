@@ -313,6 +313,13 @@ case "${1:-} ${2:-}" in
         printf '{"message":"Updating pull request branch."}\n'
         exit 0
         ;;
+      *" repos/"*"/pulls/"*"/files"*)
+        # The PR's changed files for the blast-radius gate; none by default.
+        files_json="$(dirname "$FM_TEST_GH_VIEW_JSON")/github-files.json"
+        [ ! -e "$files_json.fails" ] || exit 1
+        if [ -f "$files_json" ]; then cat "$files_json"; else printf '[]\n'; fi
+        exit 0
+        ;;
       *" repos/"*"/commits/"*"/check-runs"*)
         case "$*" in
           *"/commits/$(cat "$FM_TEST_GH_HEAD")/check-runs"*) ;;
@@ -449,6 +456,12 @@ case "${1:-} ${2:-}" in
     : > "$case_dir/glab-merge-called"
     exit 0
     ;;
+  "api --paginate")
+    # The merge request's changed files for the blast-radius gate; none by default.
+    case "${3:-}" in */merge_requests/*/diffs*) ;; *) exit 1 ;; esac
+    if [ -f "$case_dir/mr-files.json" ]; then cat "$case_dir/mr-files.json"; else printf '[]\n'; fi
+    exit 0
+    ;;
 esac
 exit 0
 SH
@@ -555,6 +568,13 @@ case "$endpoint" in
     else
       printf '{"state":"","total_count":0,"statuses":[]}\n'
     fi
+    ;;
+  */files\?*)
+    # The pull request's changed files for the blast-radius gate, one page.
+    case "$endpoint" in
+      *page=1) if [ -f "$log_dir/tea-files.json" ]; then cat "$log_dir/tea-files.json"; else printf '[]\n'; fi ;;
+      *) printf '[]\n' ;;
+    esac
     ;;
   "/repos/{owner}/{repo}")
     [ ! -e "$log_dir/tea-repo-fails" ] || exit 1
@@ -5436,6 +5456,131 @@ test_allow_no_pipeline_merges_only_a_null_head_pipeline() {
   pass "fm-pr-merge --allow-no-pipeline waives only a null GitLab head pipeline and keeps every other condition"
 }
 
+# blast_radius_merge <case_dir> <url> [args...]: run a merge capturing rc in
+# BLAST_RC with stdout and stderr in the case dir.
+blast_radius_merge() {
+  local case_dir=$1
+  shift
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$@" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  BLAST_RC=$?
+  set -e
+}
+
+test_blast_radius_gate_on_github() {
+  local case_dir head url=https://github.com/example/repo/pull/88
+  head=abababababababababababababababababababab
+
+  case_dir=$(make_case blast-github-refused)
+  mkdir -p "$case_dir/wt"
+  add_gh_mocks "$case_dir" "$head"
+  printf '[{"filename":"src/app.js"},{"filename":".github/workflows/ci.yml"}]\n' > "$case_dir/github-files.json"
+  blast_radius_merge "$case_dir" "$url"
+  expect_code 1 "$BLAST_RC" "blast-github-refused: a workflow change without a report must be refused"
+  assert_grep 'touches sensitive paths (.github/workflows/ci.yml)' "$case_dir/stderr" \
+    "blast-github-refused: the refusal did not name the sensitive path"
+  assert_grep "$case_dir/home/data/task-x1/blast-radius.md does not name its head $head" "$case_dir/stderr" \
+    "blast-github-refused: the refusal did not name the report and head"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "blast-github-refused: gh merged without a report"
+
+  mkdir -p "$case_dir/home/data/task-x1"
+  printf 'Blast radius for cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd: workflow only.\n' > "$case_dir/home/data/task-x1/blast-radius.md"
+  blast_radius_merge "$case_dir" "$url"
+  expect_code 1 "$BLAST_RC" "blast-github-stale: a report for another head must be refused"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "blast-github-stale: gh merged on a stale report"
+
+  printf 'Blast radius for %s: workflow only.\n' "$head" > "$case_dir/home/data/task-x1/blast-radius.md"
+  blast_radius_merge "$case_dir" "$url"
+  expect_code 0 "$BLAST_RC" "blast-github-report: a report naming the head must merge: $(cat "$case_dir/stderr")"
+  assert_logged_gh_merge "$case_dir" 88 example/repo --squash
+
+  case_dir=$(make_case blast-github-clean)
+  mkdir -p "$case_dir/wt"
+  add_gh_mocks "$case_dir" "$head"
+  printf '[{"filename":"src/app.js"},{"filename":"docs/guide.txt","previous_filename":"docs/old.txt"}]\n' > "$case_dir/github-files.json"
+  blast_radius_merge "$case_dir" "$url"
+  expect_code 0 "$BLAST_RC" "blast-github-clean: a PR touching no sensitive path must merge: $(cat "$case_dir/stderr")"
+
+  case_dir=$(make_case blast-github-root)
+  mkdir -p "$case_dir/wt"
+  add_gh_mocks "$case_dir" "$head"
+  printf '[{"filename":"auth.go"},{"filename":"infra/main.tf"},{"filename":"lib/new.go","previous_filename":"iam/old.go"}]\n' > "$case_dir/github-files.json"
+  blast_radius_merge "$case_dir" "$url"
+  expect_code 1 "$BLAST_RC" "blast-github-root: root-level and renamed sensitive paths must be refused"
+  assert_grep 'touches sensitive paths (auth.go, infra/main.tf, iam/old.go)' "$case_dir/stderr" \
+    "blast-github-root: a root-level, nested, or renamed-from sensitive path was missed"
+
+  blast_radius_merge "$case_dir" "$url" --allow-no-blast-radius
+  expect_code 0 "$BLAST_RC" "blast-github-waived: an attended waiver must merge: $(cat "$case_dir/stderr")"
+  assert_grep 'waived by --allow-no-blast-radius' "$case_dir/stderr" "blast-github-waived: the waiver was not reported"
+
+  case_dir=$(make_case blast-github-away)
+  mkdir -p "$case_dir/wt"
+  add_gh_mocks "$case_dir" "$head"
+  printf '[{"filename":".github/ci.yml"}]\n' > "$case_dir/github-files.json"
+  write_away_record "$case_dir" --words 'merge task-x1'
+  blast_radius_merge "$case_dir" "$url" --allow-no-blast-radius
+  expect_code 2 "$BLAST_RC" "blast-github-away: the waiver must be refused while away"
+  assert_grep '--allow-no-blast-radius is attended-only' "$case_dir/stderr" \
+    "blast-github-away: the refusal did not name attended-only"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "blast-github-away: gh merged on an away waiver"
+
+  case_dir=$(make_case blast-github-unreadable)
+  mkdir -p "$case_dir/wt"
+  add_gh_mocks "$case_dir" "$head"
+  : > "$case_dir/github-files.json.fails"
+  blast_radius_merge "$case_dir" "$url"
+  expect_code 1 "$BLAST_RC" "blast-github-unreadable: an unreadable file list must refuse"
+  assert_grep 'could not read the changed files' "$case_dir/stderr" "blast-github-unreadable: wrong refusal"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "blast-github-unreadable: gh merged without a file list"
+
+  case_dir=$(make_case blast-github-config)
+  mkdir -p "$case_dir/wt"
+  add_gh_mocks "$case_dir" "$head"
+  printf '# only docs are sensitive here\n\n  docs/**\n' > "$case_dir/home/config/sensitive-paths"
+  printf '[{"filename":".github/ci.yml"}]\n' > "$case_dir/github-files.json"
+  blast_radius_merge "$case_dir" "$url"
+  expect_code 0 "$BLAST_RC" "blast-github-config: a configured list must replace the defaults: $(cat "$case_dir/stderr")"
+  case_dir=$(make_case blast-github-config-hit)
+  mkdir -p "$case_dir/wt"
+  add_gh_mocks "$case_dir" "$head"
+  printf 'docs/**\n' > "$case_dir/home/config/sensitive-paths"
+  printf '[{"filename":"docs/a.md"}]\n' > "$case_dir/github-files.json"
+  blast_radius_merge "$case_dir" "$url"
+  expect_code 1 "$BLAST_RC" "blast-github-config-hit: a configured glob must refuse"
+  pass "fm-pr-merge refuses a GitHub PR touching sensitive paths until a blast-radius report names its exact head, with a configurable glob list and an attended-only waiver"
+}
+
+test_blast_radius_gate_on_gitlab_and_forgejo() {
+  local case_dir
+  case_dir=$(make_gitlab_case blast-gitlab)
+  printf '[{"new_path":"k8smulti/app.yaml","old_path":"k8smulti/app.yaml"}]\n' > "$case_dir/mr-files.json"
+  blast_radius_merge "$case_dir" "$MR_URL"
+  expect_code 1 "$BLAST_RC" "blast-gitlab: a deploy change without a report must be refused"
+  assert_grep 'touches sensitive paths (k8smulti/app.yaml)' "$case_dir/stderr" "blast-gitlab: wrong refusal"
+  [ -z "$(glab_merge_line "$case_dir/glab.log")" ] || fail "blast-gitlab: glab merged without a report"
+  mkdir -p "$case_dir/home/data/task-x1"
+  printf 'head %s\n' "$MR_HEAD" > "$case_dir/home/data/task-x1/blast-radius.md"
+  blast_radius_merge "$case_dir" "$MR_URL"
+  expect_code 0 "$BLAST_RC" "blast-gitlab-report: a report naming the head must merge: $(cat "$case_dir/stderr")"
+  [ -n "$(glab_merge_line "$case_dir/glab.log")" ] || fail "blast-gitlab-report: glab never merged"
+
+  case_dir=$(make_forgejo_case blast-forgejo)
+  # A literal green status, independent of write_forgejo_status_json's quoting.
+  printf '{"state":"success","total_count":1,"statuses":[{"context":"ci-1","status":"success"}]}\n' > "$case_dir/tea-status.json"
+  printf '[{"filename":"iam/policy.json"}]\n' > "$case_dir/tea-files.json"
+  blast_radius_merge "$case_dir" "$FJ_URL"
+  expect_code 1 "$BLAST_RC" "blast-forgejo: an IAM change without a report must be refused"
+  assert_grep 'touches sensitive paths (iam/policy.json)' "$case_dir/stderr" "blast-forgejo: wrong refusal"
+  [ ! -e "$case_dir/tea-merge-called" ] || fail "blast-forgejo: tea merged without a report"
+  mkdir -p "$case_dir/home/data/task-x1"
+  printf 'head %s\n' "$FJ_HEAD" > "$case_dir/home/data/task-x1/blast-radius.md"
+  blast_radius_merge "$case_dir" "$FJ_URL"
+  expect_code 0 "$BLAST_RC" "blast-forgejo-report: a report naming the head must merge: $(cat "$case_dir/stderr")"
+  [ -e "$case_dir/tea-merge-called" ] || fail "blast-forgejo-report: tea never merged"
+  pass "fm-pr-merge applies the blast-radius gate to GitLab merge requests and Forgejo pull requests too"
+}
+
 test_allow_no_pipeline_is_attended_only_and_gitlab_only() {
   local case_dir rc head
   case_dir=$(make_gitlab_case gitlab-no-pipeline-away pipeline=null)
@@ -5550,6 +5695,8 @@ test_allow_red_refused_on_forgejo
 test_allow_missing_refused_on_forgejo
 test_allow_no_pipeline_merges_only_a_null_head_pipeline
 test_allow_no_pipeline_is_attended_only_and_gitlab_only
+test_blast_radius_gate_on_github
+test_blast_radius_gate_on_gitlab_and_forgejo
 test_expected_head_matching_reaches_each_forge
 test_expected_head_mismatch_refuses_before_merge
 test_expected_head_push_after_verify_is_refused_by_the_forge

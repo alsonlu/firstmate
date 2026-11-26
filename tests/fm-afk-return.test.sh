@@ -36,6 +36,7 @@ install_runner() {  # <case-dir>
   cp "$ROOT/bin/fm-branch-outcome.sh" "$dir/bin/"
   cp "$ROOT/bin/fm-tasks-axi-lib.sh" "$dir/bin/"
   cp "$ROOT/bin/fm-hold-reason-lib.sh" "$dir/bin/"
+  cp "$ROOT/bin/fm-pstack-lib.sh" "$dir/bin/"
   cp "$ROOT/bin/fm-backlog-transition-lib.sh" "$dir/bin/"
   # The merge-notification marker reader behind the brief's landed section.
   cp "$ROOT/bin/fm-pr-lib.sh" "$dir/bin/"
@@ -647,6 +648,39 @@ test_return_brief_lists_landed_work_awaiting_cleanup() {
   assert_not_contains "$out" 'example/child/pull/7' "a secondmate's recorded PR surfaced in the brief"
   assert_contains "$out" 'catch-up clear' "landed work must not hold the gate"
   pass "the return brief lists landed work whose worker is still up, from the durable merge marker only, without gating on it and never offering a secondmate for teardown"
+}
+
+test_return_brief_flags_unattended_work_without_a_decision_log() {
+  local dir out flag_line landed_line handled_line
+  dir="$TMP_ROOT/brief-decision-log"
+  install_runner "$dir"
+  contract_in "$dir" enter --words 'keep the fleet moving' >/dev/null 2>&1 || fail "could not confirm the away-posture record"
+  mkdir -p "$dir/home/data/logged" "$dir/home/data/headeronly"
+  # Three gated tasks - one logged, one with only the header row, one with no
+  # log - plus a task spawned before the pstack contract, which is never flagged.
+  for task in logged headeronly nolog; do
+    printf 'window=synthetic:fm-%s\nbackend=tmux\nkind=ship\npstack_report=%s/home/data/%s/pstack.md\n' "$task" "$dir" "$task" > "$dir/home/state/$task.meta"
+    printf 'working [at=1]: on it\n' > "$dir/home/state/$task.status"
+  done
+  printf 'ts\tphase\tdecision\twhy\tevidence\tresult\n2026-11-26T00:00:00Z\tdesign\tkept it small\tless to review\tcommit abc\topen\n' > "$dir/home/data/logged/decisions.tsv"
+  printf 'ts\tphase\tdecision\twhy\tevidence\tresult\n' > "$dir/home/data/headeronly/decisions.tsv"
+  printf 'window=synthetic:fm-legacy\nbackend=tmux\nkind=ship\n' > "$dir/home/state/legacy.meta"
+  printf 'working [at=1]: on it\n' > "$dir/home/state/legacy.status"
+  touch "$dir/home/state/.last-watcher-beat"
+  : > "$dir/home/state/.fake-drain"
+
+  out=$(run_return "$dir" begin) || fail "a missing decision log must flag, never gate: $out"
+  flag_line=$(line_of "$out" 'Unattended without a decision log:')
+  landed_line=$(line_of "$out" 'Landed, cleanup due:')
+  handled_line=$(line_of "$out" 'Handled while away:')
+  [ -n "$flag_line" ] && [ "$landed_line" -lt "$flag_line" ] && [ "$flag_line" -lt "$handled_line" ] \
+    || fail "the decision-log section is missing or out of order: $out"
+  assert_contains "$out" "  - nolog: ran unattended with no decision log at $dir/home/data/nolog/decisions.tsv" "a gated task with no log was not flagged"
+  assert_contains "$out" "  - headeronly: ran unattended with no decision log at $dir/home/data/headeronly/decisions.tsv" "a header-only log passed as a decision log"
+  assert_not_contains "$out" '  - logged:' "a task with a logged decision was flagged"
+  assert_not_contains "$out" '  - legacy:' "a task spawned before the pstack contract was flagged"
+  assert_contains "$out" 'catch-up clear' "a missing decision log held the gate"
+  pass "the return brief flags gated unattended tasks with no logged decision, never legacy tasks, without gating"
 }
 
 test_return_brief_keeps_refresh_history() {
@@ -1364,6 +1398,7 @@ test_unreadable_superseded_archive_keeps_return_gated
 test_missing_final_archive_keeps_retained_contract_gated
 test_return_brief_composes_from_record_store_and_held_set
 test_return_brief_lists_landed_work_awaiting_cleanup
+test_return_brief_flags_unattended_work_without_a_decision_log
 test_return_brief_points_at_the_drain_on_a_host_home_only
 test_return_brief_all_silent_window_does_not_point_at_drain
 test_return_keeps_catchup_gated_when_the_drain_cannot_record_outcomes
