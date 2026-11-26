@@ -2422,33 +2422,32 @@ record_script_result() {
 # because an unbounded suite is what silently outruns its caller's budget.
 run_script_bounded() {  # <script> <out> <stream> <id>
   local script=$1 out=$2 stream=$3 id=$4
-  # Declaring the variables local first keeps the helper's export scoped to this
-  # call and its child script, so the runner's own environment is left as the
-  # caller had it.
-  local GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM
-  # shellcheck source=tests/git-config-helpers.sh
-  . "$ROOT/tests/git-config-helpers.sh" || return
   local rc
   : "$id"
   set +e
-  if [ "$stream" -eq 1 ]; then
-    if [ "$PER_SCRIPT_TIMEOUT_SECS" -gt 0 ]; then
-      # Expansion is intentionally deferred to the child bash passed to -c.
-      # shellcheck disable=SC2016
-      fm_run_timed "$PER_SCRIPT_TIMEOUT_SECS" bash -c \
-        'bash "$1" 2>&1 | tee "$2"; exit "${PIPESTATUS[0]}"' _ "$script" "$out"
-      rc=$?
+  # The subshell keeps the helper's exports scoped to this call and its child
+  # script, so the runner's own environment is left as the caller had it.
+  (
+    # shellcheck source=tests/git-config-helpers.sh
+    . "$ROOT/tests/git-config-helpers.sh" || exit
+    if [ "$stream" -eq 1 ]; then
+      if [ "$PER_SCRIPT_TIMEOUT_SECS" -gt 0 ]; then
+        # Expansion is intentionally deferred to the child bash passed to -c.
+        # shellcheck disable=SC2016
+        fm_run_timed "$PER_SCRIPT_TIMEOUT_SECS" bash -c \
+          'bash "$1" 2>&1 | tee "$2"; exit "${PIPESTATUS[0]}"' _ "$script" "$out"
+        exit
+      else
+        bash "$script" 2>&1 | tee "$out"
+        exit "${PIPESTATUS[0]}"
+      fi
+    elif [ "$PER_SCRIPT_TIMEOUT_SECS" -gt 0 ]; then
+      fm_run_timed "$PER_SCRIPT_TIMEOUT_SECS" bash "$script" >"$out" 2>&1
     else
-      bash "$script" 2>&1 | tee "$out"
-      rc=${PIPESTATUS[0]}
+      bash "$script" >"$out" 2>&1
     fi
-  elif [ "$PER_SCRIPT_TIMEOUT_SECS" -gt 0 ]; then
-    fm_run_timed "$PER_SCRIPT_TIMEOUT_SECS" bash "$script" >"$out" 2>&1
-    rc=$?
-  else
-    bash "$script" >"$out" 2>&1
-    rc=$?
-  fi
+  )
+  rc=$?
   if [ "$PER_SCRIPT_TIMEOUT_SECS" -gt 0 ] && [ "$rc" -eq 124 ]; then
     printf 'not ok - %s exceeded the per-script bound of %ss and was terminated\n' \
       "$script" "$PER_SCRIPT_TIMEOUT_SECS" >>"$out"
