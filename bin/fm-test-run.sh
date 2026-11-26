@@ -1118,14 +1118,37 @@ print(f"FM_TEST_AGGREGATE lanes={len(lanes)} total={total} failed={failed} skipp
 PY
 }
 
+# The suite listing and each script's family, cached by cache_repo_tests in the
+# shell that runs the changed-file scan so its many lookups neither re-list the
+# suite nor fork per script.
+REPO_TESTS=()
+REPO_TEST_FAMILIES=()
+
 all_repo_tests() {
   # Deterministic lexical order (same as bash glob expansion under LC_ALL=C).
   local f
+  if [ "${#REPO_TESTS[@]}" -gt 0 ]; then
+    printf '%s\n' "${REPO_TESTS[@]}"
+    return 0
+  fi
   # shellcheck disable=SC2035
   for f in tests/*.test.sh; do
     [ -f "$f" ] || continue
     printf '%s\n' "$f"
   done | LC_ALL=C sort
+}
+
+cache_repo_tests() {
+  local s fam
+  [ "${#REPO_TESTS[@]}" -eq 0 ] || return 0
+  while IFS=$'\t' read -r s fam; do
+    REPO_TESTS+=("$s")
+    REPO_TEST_FAMILIES+=("$fam")
+  done < <(
+    all_repo_tests | while IFS= read -r s; do
+      printf '%s\t%s\n' "$s" "$(family_for_basename "${s##*/}")"
+    done
+  )
 }
 
 normalize_script_path() {
@@ -1172,7 +1195,7 @@ select_family() {
   [ -n "$want" ] || die "--family requires a name"
   while IFS= read -r s; do
     [ -n "$s" ] || continue
-    base=$(basename "$s")
+    base=${s##*/}
     fam=$(family_for_basename "$base")
     if [ "$fam" = "$want" ]; then
       add_script "$s"
@@ -1182,6 +1205,19 @@ select_family() {
   [ "$found" -eq 1 ] || die "no tests mapped to family '$want'"
 }
 
+# Suite paths that name any of the grep arguments given, in suite order, from one
+# grep over the whole suite rather than one per script.
+tests_naming() {  # <grep -e arguments>...
+  local s
+  local -a tests=()
+  while IFS= read -r s; do
+    [ -n "$s" ] || continue
+    tests+=("$s")
+  done < <(all_repo_tests)
+  [ "${#tests[@]}" -gt 0 ] || return 0
+  grep -lF "$@" -- "${tests[@]}" 2>/dev/null || true
+}
+
 families_for_test_reference() {  # <needle>...
   local s needle
   local found=0
@@ -1189,11 +1225,9 @@ families_for_test_reference() {  # <needle>...
   for needle in "$@"; do needles+=(-e "$needle"); done
   while IFS= read -r s; do
     [ -n "$s" ] || continue
-    if grep -Fq "${needles[@]}" "$s"; then
-      family_for_basename "$(basename "$s")"
-      found=1
-    fi
-  done < <(all_repo_tests)
+    family_for_basename "${s##*/}"
+    found=1
+  done < <(tests_naming "${needles[@]}")
   [ "$found" -eq 1 ]
 }
 
@@ -1206,21 +1240,22 @@ scripts_for_test_reference() {
   local found=0
   while IFS= read -r s; do
     [ -n "$s" ] || continue
-    if grep -Fq "$needle" "$s"; then
-      printf '__script__:%s\n' "$(basename "$s")"
-      found=1
-    fi
-  done < <(all_repo_tests)
+    printf '__script__:%s\n' "${s##*/}"
+    found=1
+  done < <(tests_naming -e "$needle")
   [ "$found" -eq 1 ]
 }
 
 # bin/ scripts other than <needle> itself that name <needle>.
 bin_consumers_of() {
   local needle=$1 b
+  local -a candidates=()
   for b in bin/*.sh bin/backends/*.sh; do
     [ -f "$b" ] || continue
-    [ "$(basename "$b")" = "$needle" ] || ! grep -Fq "$needle" "$b" || printf '%s\n' "$b"
+    [ "${b##*/}" = "$needle" ] || candidates+=("$b")
   done
+  [ "${#candidates[@]}" -gt 0 ] || return 0
+  grep -lF -e "$needle" -- "${candidates[@]}" 2>/dev/null || true
 }
 
 # An unmapped bin/ path has no curated family of its own. Its blast radius is
@@ -1232,7 +1267,7 @@ bin_consumers_of() {
 BIN_FALLBACK_DEPTH=0
 families_for_unmapped_bin() {
   local path=$1 needle consumer out found=0
-  needle=$(basename "$path")
+  needle=${path##*/}
   if out=$(scripts_for_test_reference "$needle"); then
     printf '%s\n' "$out"
     found=1
@@ -1269,7 +1304,7 @@ families_for_changed_path() {
     tests/*.test.sh)
       # A single test file change selects only that script via basename family
       # resolution in the caller; emit a marker family of __script__
-      printf '%s\n' "__script__:$(basename "$path")"
+      printf '%s\n' "__script__:${path##*/}"
       ;;
     bin/fm-test-run.sh)
       # Deliberately the WHOLE family, not just the two contract tests. This
@@ -1343,7 +1378,7 @@ families_for_changed_path() {
       families_for_unmapped_bin "$path" || true
       ;;
     tests/t3-fake-*)
-      families_for_test_reference "$(basename "$path")" t3-fake-lib.sh \
+      families_for_test_reference "${path##*/}" t3-fake-lib.sh \
         || printf '%s\n' "__unmapped__:$path"
       ;;
     bin/fm-backend.sh|bin/fm-backend-hometag-lib.sh)
@@ -1676,7 +1711,7 @@ families_for_changed_path() {
       # tests/*-fixture.sh would otherwise swallow a nested
       # tests/fixtures/<dir>/<name>-fixture.sh and scan for its basename
       # instead of the fixture directory its readers actually name.
-      families_for_test_reference "$(basename "$path")" \
+      families_for_test_reference "${path##*/}" \
         || printf '%s\n' "__unmapped__:$path"
       ;;
     bin/*)
@@ -1732,6 +1767,7 @@ select_changed() {
   if ! git -C "$ROOT" rev-parse --verify "$base" >/dev/null 2>&1; then
     die "changed-file base ref not found: $base (pass --base <ref>)"
   fi
+  cache_repo_tests
 
   while IFS= read -r path; do
     [ -n "$path" ] || continue
@@ -1765,13 +1801,13 @@ select_changed() {
     [ "$seen_f" -eq 0 ] && unique_families+=("$f")
   done
 
+  local i
   for f in "${unique_families[@]+"${unique_families[@]}"}"; do
-    while IFS= read -r s; do
-      [ -n "$s" ] || continue
-      if [ "$(family_for_basename "$(basename "$s")")" = "$f" ]; then
-        add_script "$s"
-      fi
-    done < <(all_repo_tests)
+    i=0
+    while [ "$i" -lt "${#REPO_TESTS[@]}" ]; do
+      [ "${REPO_TEST_FAMILIES[$i]}" != "$f" ] || add_script "${REPO_TESTS[$i]}"
+      i=$((i + 1))
+    done
   done
 
   for script_name in "${wanted_scripts[@]+"${wanted_scripts[@]}"}"; do
