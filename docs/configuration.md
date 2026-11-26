@@ -101,6 +101,7 @@ Each effective `FM_HOME` contains private operational directories.
 - Project and secondmate registries.
 - Captain preferences and optional shared captain preferences.
 - Learnings, backlog, briefs, scout reports, optional task status archives, and the optional per-task no-mistakes pipeline-spend ledger.
+- Per-task pstack worker records - `pstack.md`, `blast-radius.md`, and `decisions.tsv` under `data/<id>/` - whose contract `bin/fm-pstack-lib.sh` owns.
 - Explicitly installed content-addressed extension packages under `data/extensions/packages/`.
 
 `state/` holds runtime records:
@@ -993,6 +994,13 @@ The section is copied verbatim up to the next level-two heading, which leaves ou
 A PR body without that section, a PR whose text cannot be read, a merge method other than squash, and GitLab and Forgejo merges keep the repository's own squash text.
 Only while the flag is present does it override the repository's own squash commit message setting; it is off by default, and with the file absent `bin/fm-pr-merge.sh` reads no PR text and sends the same merge command as before.
 The flag is a home-local preference, is not inherited by secondmate homes, and takes effect on the next merge.
+
+## Sensitive merge paths (config/sensitive-paths)
+
+`bin/fm-pr-merge.sh` refuses to merge a PR whose changed files match a sensitive-path glob until the task's `data/<id>/blast-radius.md` names the exact head about to merge.
+The optional local, gitignored `config/sensitive-paths` file replaces the default globs with its own, one per line; blank lines and lines starting with `#` are ignored, and a file with no globs turns the check off.
+With the file absent the defaults apply, and `bin/fm-pstack-lib.sh` owns them and the matching rules.
+The file is a home-local choice, is not inherited by secondmate homes, and takes effect on the next merge.
 
 ## No-mistakes pipeline spend (config/pipeline-spend)
 

@@ -22,6 +22,17 @@ document:
     evidence destination, and unique safety facts, then review the complete
     branch diff again after every documentation or lint fix.
 
+# Trusted review guidance for pstack claims. bin/fm-pstack-lib.sh owns the
+# brief section that asks a worker to state them in its commit message.
+review:
+  path_instructions:
+    - path: "**"
+      instructions: |
+        Read the branch's commit messages with git log. When one carries a
+        pstack: section, check each listed principle or skill claim against
+        the diff and report as a finding any claim the diff does not support,
+        such as a test the diff does not contain or a change it does not make.
+
 # Pin lint to the same owner CI invokes instead of leaving it to no-mistakes'
 # default handling, which does not invoke the repository's canonical lint gate.
 # `bin/fm-lint.sh` owns the context-sensitive ShellCheck modes and GitHub

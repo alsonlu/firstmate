@@ -221,6 +221,50 @@ test_ship_modes_generate_clean_briefs() {
   pass "fm-brief.sh: no-mistakes/direct-PR/local-only briefs generate cleanly"
 }
 
+# Every ship and scout scaffold carries the pstack section with its machine
+# contract line just before the Definition of done; each delivery mode names
+# where the report travels for review, and a charter carries none of it.
+# shellcheck disable=SC2016 # Backticks are literal brief text.
+test_pstack_section_per_kind_and_mode() {
+  local home brief id_mode id mode pstack_line dod_line
+  home="$TMP_ROOT/pstack-home"
+  write_registry "$home"
+  for id_mode in "ps-nm:no-mistakes" "ps-direct:direct-PR" "ps-local:local-only"; do
+    id=${id_mode%%:*}
+    mode=${id_mode##*:}
+    FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" some-proj --mode "$mode" >/dev/null 2>&1 \
+      || fail "$id: scaffold failed"
+    brief="$home/data/$id/brief.md"
+    grep -qx 'Pstack contract: v1' "$brief" || fail "$id: brief lacks the pstack contract line"
+    pstack_line=$(grep -n '^# pstack$' "$brief" | cut -d: -f1)
+    dod_line=$(grep -n '^# Definition of done$' "$brief" | cut -d: -f1)
+    [ -n "$pstack_line" ] && [ "$pstack_line" -lt "$dod_line" ] || fail "$id: the pstack section is not before the Definition of done"
+    assert_grep '`pstack:principle-prove-it-works`, `pstack:principle-fix-root-causes`, `pstack:principle-laziness-protocol`' "$brief" "$id: brief misses an always-applied principle"
+    assert_grep '`pstack:architect`' "$brief" "$id: a ship brief misses architect"
+    assert_grep "\`pstack:blast-radius\`" "$brief" "$id: a ship brief misses blast-radius"
+    assert_grep "$home/data/$id/blast-radius.md" "$brief" "$id: the blast-radius report path is missing"
+    assert_grep "$home/data/$id/pstack.md" "$brief" "$id: the pstack report path is missing"
+    assert_grep "$home/data/$id/decisions.tsv" "$brief" "$id: the decision log path is missing"
+    assert_grep 'never use its delegation or orchestration skills' "$brief" "$id: the delegation boundary is missing"
+  done
+  assert_grep 'under a `pstack:` heading in the body of your last commit message' "$home/data/ps-nm/brief.md" \
+    "no-mistakes: the review handoff of the pstack lines is missing"
+  assert_grep 'under a `## pstack` heading in the PR body.' "$home/data/ps-direct/brief.md" \
+    "direct-PR: the PR-body pstack section is missing"
+  assert_no_grep 'heading in the' "$home/data/ps-local/brief.md" "local-only: a review handoff was rendered with nothing to review"
+
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" ps-scout some-proj --scout >/dev/null 2>&1 || fail "scout scaffold failed"
+  brief="$home/data/ps-scout/brief.md"
+  grep -qx 'Pstack contract: v1' "$brief" || fail "scout: brief lacks the pstack contract line"
+  assert_no_grep 'pstack:blast-radius' "$brief" "scout: a report-only task was told to gate a merge"
+  assert_grep "$home/data/ps-scout/pstack.md" "$brief" "scout: the pstack report path is missing"
+
+  FM_HOME="$home" FM_SECONDMATE_CHARTER='own the docs' "$ROOT/bin/fm-brief.sh" ps-mate --secondmate --no-projects >/dev/null 2>&1 \
+    || fail "secondmate scaffold failed"
+  assert_no_grep 'Pstack contract' "$home/data/ps-mate/brief.md" "a secondmate charter carried the pstack contract"
+  pass "fm-brief.sh renders the pstack section for every ship mode and scouts, never for a charter"
+}
+
 # --forge forgejo is the Forgejo value of the project's registered forge binding
 # (bin/fm-project-mode.sh --forge), passed at intake exactly like --mode. It
 # names tea instead of gh-axi in the ship brief's forge-CLI rule and in the
@@ -1751,6 +1795,7 @@ test_script_parses
 test_no_heredoc_in_command_substitution
 test_help_includes_entire_header
 test_ship_modes_generate_clean_briefs
+test_pstack_section_per_kind_and_mode
 test_forge_selection_renders_correct_cli
 test_forge_external_renders_the_review_rail
 test_ship_mode_is_required_and_closed_set

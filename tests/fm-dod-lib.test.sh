@@ -673,7 +673,93 @@ EOF
   pass "promotion keeps a scout's recorded base branch and refuses local-only for it"
 }
 
+test_pstack_report_gates_only_marked_ship_and_scout_done() {
+  local dir meta legacy report reason rc
+  dir="$TMP_ROOT/pstack-gate"
+  mkdir -p "$dir/data/t1"
+  report="$dir/data/t1/pstack.md"
+  meta="$dir/t1.meta"
+  legacy="$dir/legacy.meta"
+  printf 'kind=scout\npstack_report=%s\n' "$report" > "$meta"
+  printf 'kind=scout\n' > "$legacy"
+
+  accept_done scout '' '' '' 'done: report written' "$dir" legacy "$legacy" \
+    || fail "a task spawned before the pstack contract must not be refused for a missing report"
+  accept_done scout '' '' '' 'working: still going' "$dir" t1 "$meta" \
+    || fail "a non-done line must not be gated by the pstack report"
+
+  reason=$(accept_done scout '' '' '' 'done: report written' "$dir" t1 "$meta")
+  rc=$?
+  [ "$rc" -eq 1 ] || fail "a marked scout done without its pstack report was accepted"
+  assert_contains "$reason" "pstack report missing: write $report" "the refusal did not tell the worker what to write"
+  assert_contains "$reason" "pstack:principle-laziness-protocol" "the refusal did not name the always-applied principles"
+
+  printf '  \n' > "$report"
+  accept_done scout '' '' '' 'done: report written' "$dir" t1 "$meta" >/dev/null \
+    && fail "a blank pstack report was accepted"
+
+  printf '%s\n' 'pstack:principle-prove-it-works - reran the gate - tests/fm-dod-lib.test.sh' \
+    'pstack:principle-laziness-protocol - one new lib - bin/fm-pstack-lib.sh' > "$report"
+  reason=$(accept_done scout '' '' '' 'done: report written' "$dir" t1 "$meta")
+  rc=$?
+  [ "$rc" -eq 1 ] || fail "a pstack report silent on an always-applied principle was accepted"
+  assert_contains "$reason" "does not name pstack:principle-fix-root-causes;" "the refusal did not name the missing principle"
+
+  printf '%s\n' 'pstack:principle-fix-root-causes - not applicable, no bug was involved - n/a' >> "$report"
+  accept_done scout '' '' '' 'done: report written' "$dir" t1 "$meta" \
+    || fail "a complete pstack report was refused"
+
+  printf 'kind=ship\nmode=no-mistakes\npstack_report=%s/data/t2/pstack.md\n' "$dir" > "$dir/t2.meta"
+  reason=$(accept_done ship no-mistakes '' '' 'done: implemented' "$dir" t2 "$dir/t2.meta")
+  rc=$?
+  [ "$rc" -eq 1 ] || fail "a marked no-mistakes handoff done without its pstack report was accepted"
+  assert_contains "$reason" "pstack report missing" "the ship refusal did not name the missing report"
+  printf 'kind=secondmate\npstack_report=%s/data/t3/pstack.md\n' "$dir" > "$dir/t3.meta"
+  accept_done secondmate '' '' '' 'done: routed' "$dir" t3 "$dir/t3.meta" \
+    || fail "a secondmate done must never be gated by the pstack report"
+  pass "the pstack report gates a marked ship or scout done until it names every always-applied principle, and never a legacy task"
+}
+
+test_pstack_meta_line_follows_the_brief_contract() {
+  local dir out
+  dir="$TMP_ROOT/pstack-meta"
+  mkdir -p "$dir"
+  printf '# pstack\nPstack contract: v1\n' > "$dir/brief.md"
+  printf '# Task\nno contract here\n' > "$dir/old-brief.md"
+  out=$(fm_pstack_meta_line ship "$dir/brief.md" /home/data t9)
+  [ "$out" = 'pstack_report=/home/data/t9/pstack.md' ] || fail "a contract brief did not record the report path: $out"
+  out=$(fm_pstack_meta_line scout "$dir/brief.md" /home/data t9)
+  [ -n "$out" ] || fail "a scout contract brief did not record the report path"
+  [ -z "$(fm_pstack_meta_line ship "$dir/old-brief.md" /home/data t9)" ] || fail "a brief without the contract line recorded a report path"
+  [ -z "$(fm_pstack_meta_line secondmate "$dir/brief.md" /home/data t9)" ] || fail "a secondmate recorded a report path"
+  pass "spawn records the pstack report path only for a ship or scout brief carrying the contract line"
+}
+
+test_pstack_sensitive_path_globs() {
+  local dir globs=()
+  dir="$TMP_ROOT/pstack-globs"
+  mkdir -p "$dir/config"
+  while IFS= read -r g; do globs+=("$g"); done <<EOF
+$(fm_pstack_sensitive_globs "$dir/config")
+EOF
+  [ "${#globs[@]}" -eq 6 ] || fail "the default sensitive globs changed: ${globs[*]}"
+  for p in .carbon/x.yaml k8smulti/a/b.yaml .github/workflows/ci.yml iam.json src/iam/role.go auth/login.go pkg/authz.go main.tf infra/net/vpc.tf; do
+    fm_pstack_path_sensitive "$p" "${globs[@]}" || fail "$p should be sensitive"
+  done
+  for p in src/app.js docs/guide.md sub/k8smulti.txt README.md; do
+    ! fm_pstack_path_sensitive "$p" "${globs[@]}" || fail "$p should not be sensitive"
+  done
+  printf '# comment\n\n  db/migrations/**  \n' > "$dir/config/sensitive-paths"
+  [ "$(fm_pstack_sensitive_globs "$dir/config")" = 'db/migrations/**' ] || fail "a configured list did not replace the defaults"
+  printf '# nothing is sensitive here\n' > "$dir/config/sensitive-paths"
+  [ -z "$(fm_pstack_sensitive_globs "$dir/config")" ] || fail "a comment-only list did not disable the gate"
+  pass "sensitive-path globs default to the captain's list, cross directories, match at the root, and a config file replaces them"
+}
+
 test_scout_done_is_not_gated
+test_pstack_report_gates_only_marked_ship_and_scout_done
+test_pstack_meta_line_follows_the_brief_contract
+test_pstack_sensitive_path_globs
 test_unpushed_ship_done_is_refused
 test_no_mistakes_prevalidation_done_is_not_gated
 test_remote_containing_named_head_is_accepted

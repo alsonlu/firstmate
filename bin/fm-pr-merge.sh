@@ -16,6 +16,7 @@
 #   fm-pr-merge.sh <task-id> <pr-url> [--attended-override] [--update-branch]
 #     [--expected-head <full-sha>]
 #     [--allow-red <check>] [--allow-missing <check>] [--allow-no-pipeline]
+#     [--allow-no-blast-radius]
 #     [-- <forge merge flags>]
 #   fm-pr-merge.sh -h | --help
 #
@@ -205,6 +206,14 @@
 # retains the lock until the accepted merge authority is persisted against the
 # still-matching task metadata.
 #
+# A PR whose changed files, read live from the forge, match a sensitive-path
+# glob (bin/fm-pstack-lib.sh owns the defaults and config/sensitive-paths) is
+# refused unless data/<task-id>/blast-radius.md names the exact head about to
+# merge, re-checked after a --update-branch moves that head. An unreadable file
+# list refuses. An attended --allow-no-blast-radius, for an explicit captain
+# instruction, waives only that report and is refused while the away-posture
+# record exists.
+#
 # Extra args must not include --repo or -R in any form, including a bundled
 # short-option cluster such as -yR, because the repository comes only from the
 # URL, nor --sha or --match-head-commit. The head match is the live read, or
@@ -221,7 +230,7 @@
 # explicit captain instruction and never skips the live green check, the
 # away-record read, or a captain hold.
 #
-# Usage: fm-pr-merge.sh <task-id> <pr-url> [--attended-override] [--update-branch] [--expected-head <full-sha>] [--allow-red <check-name>] [--allow-missing <check-name>] [--allow-no-pipeline] [-- <extra forge merge args>]
+# Usage: fm-pr-merge.sh <task-id> <pr-url> [--attended-override] [--update-branch] [--expected-head <full-sha>] [--allow-red <check-name>] [--allow-missing <check-name>] [--allow-no-pipeline] [--allow-no-blast-radius] [-- <extra forge merge args>]
 #
 # On GitLab, this script confirms the MR is actually merged before reporting it;
 # an auto-merge-queued or unconfirmed request leaves the poll armed and records
@@ -246,9 +255,13 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
+DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
+CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 
 # shellcheck source=bin/fm-pr-lib.sh
 . "$SCRIPT_DIR/fm-pr-lib.sh"
+# shellcheck source=bin/fm-pstack-lib.sh
+. "$SCRIPT_DIR/fm-pstack-lib.sh"
 # shellcheck source=bin/fm-backlog-transition-lib.sh
 . "$SCRIPT_DIR/fm-backlog-transition-lib.sh"
 # shellcheck source=bin/fm-merge-outcome-lib.sh
@@ -301,6 +314,7 @@ shift 2
 ATTENDED_OVERRIDE=false
 UPDATE_BRANCH=false
 ALLOW_NO_PIPELINE=false
+ALLOW_NO_BLAST_RADIUS=false
 ALLOW_RED=()
 ALLOW_MISSING=()
 EXPECTED_HEAD=
@@ -348,6 +362,14 @@ while [ "$#" -gt 0 ]; do
       ;;
     --allow-no-pipeline=*)
       echo "error: --allow-no-pipeline takes no value" >&2
+      exit 2
+      ;;
+    --allow-no-blast-radius)
+      ALLOW_NO_BLAST_RADIUS=true
+      shift
+      ;;
+    --allow-no-blast-radius=*)
+      echo "error: --allow-no-blast-radius takes no value" >&2
       exit 2
       ;;
     --expected-head)
@@ -1629,6 +1651,93 @@ require_current_away_authority() {
     echo "error: --allow-no-pipeline is attended-only; while the away-posture record exists a GitLab merge requires a successful head pipeline" >&2
     return 2
   fi
+  if [ "$FM_PR_AWAY_POSTURE" = true ] && [ "$ALLOW_NO_BLAST_RADIUS" = true ]; then
+    echo "error: --allow-no-blast-radius is attended-only; while the away-posture record exists a PR touching sensitive paths needs its blast-radius report" >&2
+    return 2
+  fi
+}
+
+# Every path the PR changes, renames' old paths included, read live from the
+# forge; 1 when the list cannot be read or is not a well-formed file list.
+pr_changed_files() {
+  local raw page=1 out='' entries
+  case "$PROVIDER" in
+    github)
+      raw=$(gh api --paginate "repos/$PR_OWNER/$PR_REPO/pulls/$PR_NUMBER/files?per_page=100" 2>/dev/null) || return 1
+      printf '%s' "$raw" | jq -rs '
+        if length > 0 and all(.[]; type == "array") then
+          add[] | (.filename, (.previous_filename // empty))
+          | if type == "string" and . != "" then . else error("bad entry") end
+        else error("not a file list") end' 2>/dev/null
+      ;;
+    gitlab)
+      raw=$(GITLAB_HOST="$FM_PR_HOST" glab api --paginate \
+        "projects/${PR_PATH//\//%2F}/merge_requests/$PR_NUMBER/diffs?per_page=100" 2>/dev/null) || return 1
+      printf '%s' "$raw" | jq -rs '
+        if length > 0 and all(.[]; type == "array") then
+          add[] | (.new_path, .old_path)
+          | if type == "string" and . != "" then . else error("bad entry") end
+        else error("not a file list") end' 2>/dev/null | sort -u
+      ;;
+    forgejo)
+      while :; do
+        raw=$(tea api --login "$FORGEJO_LOGIN" --repo "$PR_OWNER/$PR_REPO" \
+          "/repos/{owner}/{repo}/pulls/$PR_NUMBER/files?limit=50&page=$page" 2>/dev/null) || return 1
+        entries=$(printf '%s' "$raw" | jq -r '
+          if type == "array" then
+            .[] | (.filename, (.previous_filename // empty))
+            | if type == "string" and . != "" then . else error("bad entry") end
+          else error("not a file list") end' 2>/dev/null) || return 1
+        [ -n "$entries" ] || break
+        out="$out$entries"$'\n'
+        page=$((page + 1))
+      done
+      printf '%s' "$out"
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+# Refuse a PR that touches a sensitive path unless data/<id>/blast-radius.md
+# names the verified head; --allow-no-blast-radius waives only the report.
+require_blast_radius_report() {
+  local files path hits='' count=0 report="$DATA/$ID/blast-radius.md" glob_list glob
+  local globs=()
+  if ! glob_list=$(fm_pstack_sensitive_globs "$CONFIG"); then
+    echo "error: PR merge refused - $CONFIG/sensitive-paths is not a readable file; nothing was merged" >&2
+    return 1
+  fi
+  while IFS= read -r glob; do
+    [ -z "$glob" ] || globs+=("$glob")
+  done <<GLOBS
+$glob_list
+GLOBS
+  [ "${#globs[@]}" -gt 0 ] || return 0
+  if ! files=$(pr_changed_files); then
+    echo "error: PR merge refused - could not read the changed files of $URL to check them for sensitive paths; nothing was merged" >&2
+    return 1
+  fi
+  while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    fm_pstack_path_sensitive "$path" "${globs[@]}" || continue
+    count=$((count + 1))
+    [ "$count" -gt 5 ] || hits="$hits${hits:+, }$path"
+  done <<FILES
+$files
+FILES
+  [ "$count" -gt 0 ] || return 0
+  [ "$count" -le 5 ] || hits="$hits, and $((count - 5)) more"
+  if [ -f "$report" ] && [ ! -L "$report" ] && grep -qF -- "$FM_PR_MERGE_HEAD" "$report"; then
+    return 0
+  fi
+  if [ "$ALLOW_NO_BLAST_RADIUS" = true ]; then
+    printf 'notice: %s touches sensitive paths (%s) with no blast-radius report for head %s, waived by --allow-no-blast-radius\n' \
+      "$URL" "$hits" "$FM_PR_MERGE_HEAD" >&2
+    return 0
+  fi
+  printf 'error: PR merge refused - %s touches sensitive paths (%s) and %s does not name its head %s; run pstack:blast-radius on that head and write the report there, or pass --allow-no-blast-radius on an explicit captain instruction; nothing was merged\n' \
+    "$URL" "$hits" "$report" "$FM_PR_MERGE_HEAD" >&2
+  return 1
 }
 
 persist_accepted_merge_authority() {
@@ -1886,6 +1995,7 @@ case "$PROVIDER" in
       fi
       exit 1
     fi
+    require_blast_radius_report || exit 1
     # The away record is locked first, so this last presence and authority read
     # and the forge command below share one live-owner critical section.
     hold_away_record_for_merge || exit 1
@@ -1899,6 +2009,7 @@ case "$PROVIDER" in
         exit 1
       fi
       github_update_behind_branch || exit 1
+      require_blast_radius_report || exit 1
     fi
     merge_status=0
     merge_output=$(gh pr merge "$PR_NUMBER" --repo "$PR_OWNER/$PR_REPO" \
@@ -1944,6 +2055,7 @@ case "$PROVIDER" in
     ;;
   gitlab)
     gitlab_verify_mergeable || exit 1
+    require_blast_radius_report || exit 1
     # --sha binds the merge to the head this run verified, so a push that lands
     # in between is refused by GitLab instead of merged unverified. --yes only
     # skips the interactive confirmation, which no supervised run can answer;
@@ -1980,6 +2092,7 @@ case "$PROVIDER" in
     forgejo_method=$(caller_merge_method "$@")
     [ -n "$forgejo_method" ] || forgejo_method=$(forgejo_default_merge_style) || exit 1
     forgejo_verify_mergeable || exit 1
+    require_blast_radius_report || exit 1
     # The away record is locked first, so this last presence and authority
     # read and the forge command below share one live-owner critical section.
     hold_away_record_for_merge || exit 1

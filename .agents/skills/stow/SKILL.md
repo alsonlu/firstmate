@@ -246,6 +246,10 @@ A local skill exists only in this home, so offloading an entry out of `data/capt
    The only graduation moves are promotion to tracked shared material through a PR, folding a learning into the captain-preference destination selected by AGENTS.md, archiving a stale entry to `data/memory-archive.md`, autonomous offload of an eligible non-pinned conditional entry to an already-existing allowed owner through the reduce flow above, captain-approved offload of a pinned durable conditional entry to a JIT-loaded owner executed through the migration step above, or deletion of an entry that is a duplicate or already preserved through a stronger existing owner.
    A stale unique fact is never deleted, only archived.
    Do not invent another graduation path.
+5. **Run `pstack:reflect` over this session.**
+   Treat each finding it accepts as a candidate for the routing above: a captain preference or working-style lesson goes to the destination step 2 selects, and a fleet-local operational lesson to `data/learnings.md`.
+   A finding whose destination is a skill stays a proposal until the captain approves it, as reflect itself requires; then edit only the user-owned local copy of that skill that reflect's own rules place, never `plugins/cache/`, firstmate's tracked `.agents/skills/` or public `skills/`, or a project's files.
+   File each backlog item reflect names through step 3's backlog rule.
 
 ## Open-record persistence
 
@@ -280,6 +284,7 @@ Report the outcome in plain captain-facing language with all of these facts:
 - each archived entry's reason, each autonomous offload's live destination and actual relief, and, when a pinned candidate was proposed, the `proposed-offload` section with every candidate's fields;
 - every unresolved exception, including a primary-owned shared-file constraint in a secondmate home, and every concrete captain decision opened for an over-budget result;
 - each open record this pass filed or corrected, and each one it deliberately left alone with the judgment it is waiting on;
+- each `pstack:reflect` finding and its outcome: routed, proposed and awaiting approval, edited after approval, filed to the backlog, or rejected;
 - whether the session is safe to reset, only when all durable findings are captured, no tier-owned finding is waiting on an unreachable declared tier, every open record this session held is filed or explicitly left with its reason, and the post-pass result is within budget with no exception or pending budget decision.
 
 State what reset-safe means in the same breath as the claim: nothing this session knew has been lost.
@@ -317,7 +322,7 @@ The session is reset-safe only when every home is within its own budget with no 
 
 ## Scope exclusion: no skill storage by the pass
 
-The stow pass itself must never store, create, or edit a skill as a destination for any finding.
+The stow pass itself must never store, create, or edit a skill as a destination for any finding, except the captain-approved edit to a user-owned local skill copy that the `pstack:reflect` step above allows.
 The exclusion binds the pass as a writer: proposing an offload and letting the migration step execute a captain-approved candidate later is not the pass storing a skill.
 Every Firstmate-home skill that migration produces is user-owned and local under the destinations hard rule, while an approved project-level destination is produced and shipped through that project's registered delivery path, never by stow.
 Changing firstmate's tracked `.agents/skills/` or public `skills/` remains a deliberately scoped Firstmate repository task through its pipeline, gated by this home's firstmate-repository publication authority, never a stow product.
