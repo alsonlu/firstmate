@@ -312,7 +312,8 @@ test_ring_skips_dead_agent() {
 # A fake tmux whose pane is a Claude-style composer that keeps its content in
 # FM_FAKE_COMPOSER: literal input appends to it, capture renders it wrapped
 # between rules, and Enter submits it (logged as SUBMIT) unless
-# FM_FAKE_DROP_ENTERS still holds a count of Enters to swallow.
+# FM_FAKE_DROP_ENTERS still holds a count of Enters to swallow. Each Enter is
+# also logged to FM_FAKE_ENTER_LOG when set, and FM_FAKE_FOOTER adds a footer row.
 make_composer_stub() {  # <dir>
   mkdir -p "$1/fakebin"
   cat > "$1/fakebin/tmux" <<'SH'
@@ -332,6 +333,7 @@ case "${1:-}" in
     if [ "$literal" = 1 ]; then
       printf '%s' "$1" >> "$FM_FAKE_COMPOSER"
     elif [ "${1:-}" = Enter ]; then
+      [ -z "${FM_FAKE_ENTER_LOG:-}" ] || printf 'ENTER\n' >> "$FM_FAKE_ENTER_LOG"
       drops=$(cat "$FM_FAKE_DROP_ENTERS" 2>/dev/null || echo 0)
       if [ "$drops" -gt 0 ]; then
         echo $((drops - 1)) > "$FM_FAKE_DROP_ENTERS"
@@ -352,7 +354,7 @@ case "${1:-}" in
     else
       printf '❯ \n'
     fi
-    printf '%s\n  ? for shortcuts\n' "$rule"
+    printf '%s\n  %s\n' "$rule" "${FM_FAKE_FOOTER:-? for shortcuts}"
     exit 0 ;;
   list-windows) printf 'fm-t1\n'; exit 0 ;;
 esac
@@ -408,6 +410,83 @@ test_ring_submits_its_own_stuck_doorbell() {
     || fail "the retry Enter should submit the doorbell once:"$'\n'"$(cat "$log")"
   [ ! -s "$composer" ] || fail "a lost Enter left the doorbell unsubmitted"
   pass "inbox: the ring submits its own stuck doorbell, skips other pending text, and retries a lost Enter once on both paths"
+}
+
+# Post-ring confirmation: a doorbell whose Enters are swallowed (a worker
+# that just ended a turn with a background shell still running) must not be
+# reported rung while it sits in the composer. Enter is re-pressed a bounded
+# number of times, never retyped, and a doorbell still held marks .held.
+test_ring_confirms_the_doorbell_left_the_composer() {
+  local dir state rec doorbell log composer drops enters rc
+  dir="$TMP_ROOT/ring-confirm"
+  state="$dir/state"
+  mkdir -p "$state"
+  make_composer_stub "$dir"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "please continue")
+  doorbell=$(inbox_lib "$state" fm_task_inbox_doorbell_line "$rec")
+  log="$dir/send.log"; composer="$dir/composer"; drops="$dir/drops"; enters="$dir/enters"
+  ring() {
+    PATH="$dir/fakebin:$PATH" FM_SEND_LOG="$log" FM_FAKE_COMPOSER="$composer" \
+      FM_FAKE_DROP_ENTERS="$drops" FM_FAKE_ENTER_LOG="$enters" FM_TASK_INBOX_SUBMIT_SPACING=0 \
+      inbox_lib "$state" fm_task_inbox_ring tmux sess:fm-t1 "$rec" fm-t1
+  }
+
+  : > "$log"; : > "$composer"; : > "$enters"; echo 0 > "$drops"
+  rc=0; ring || rc=$?
+  [ "$rc" = 0 ] || fail "a doorbell submitted on its first Enter should report rung, got rc $rc"
+  [ "$(grep -c . "$enters")" = 1 ] || fail "a submitted doorbell should cost one Enter, got $(grep -c . "$enters")"
+  [ ! -e "$state/t1.inbox/.held" ] || fail "a submitted doorbell must not mark .held"
+
+  : > "$log"; : > "$composer"; : > "$enters"; echo 3 > "$drops"
+  rc=0; ring || rc=$?
+  [ "$rc" = 0 ] || fail "a doorbell submitted by a confirm retry should report rung, got rc $rc"
+  [ "$(cat "$log")" = "SUBMIT: $doorbell" ] \
+    || fail "the confirm retry should submit the doorbell once, never retyped:"$'\n'"$(cat "$log")"
+  [ ! -s "$composer" ] || fail "the confirm retry left the doorbell in the composer"
+  [ ! -e "$state/t1.inbox/.held" ] || fail "a doorbell the retry submitted must not mark .held"
+
+  : > "$log"; : > "$composer"; : > "$enters"; echo 99 > "$drops"
+  rc=0; ring || rc=$?
+  [ "$rc" = 4 ] || fail "a doorbell still held after the retries should return 4, got rc $rc"
+  [ "$(cat "$composer")" = "$doorbell" ] \
+    || fail "a held doorbell must stay typed exactly once:"$'\n'"$(cat "$composer")"
+  [ ! -s "$log" ] || fail "nothing should have been submitted:"$'\n'"$(cat "$log")"
+  [ "$(grep -c . "$enters")" = 5 ] \
+    || fail "the confirm retries should be bounded at 3 after the submit's 2, got $(grep -c . "$enters")"
+  [ "$(cat "$state/t1.inbox/.held")" = "${rec##*/}" ] || fail "a held doorbell should mark .held with its record"
+  pass "inbox: the ring re-presses Enter for a held doorbell, never retypes it, and marks it held after bounded retries"
+}
+
+# The confirm step only ever touches our own exact doorbell: user text in the
+# composer gets no Enter, and opencode's visibly queued line under its busy
+# footer is not mistaken for a swallowed one.
+test_confirm_leaves_other_text_and_queued_lines_alone() {
+  local dir state rec doorbell log composer enters rc
+  dir="$TMP_ROOT/confirm-other"
+  state="$dir/state"
+  mkdir -p "$state"
+  make_composer_stub "$dir"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "please continue")
+  doorbell=$(inbox_lib "$state" fm_task_inbox_doorbell_line "$rec")
+  log="$dir/send.log"; composer="$dir/composer"; enters="$dir/enters"
+  confirm() {  # [harness] [footer]
+    PATH="$dir/fakebin:$PATH" FM_SEND_LOG="$log" FM_FAKE_COMPOSER="$composer" \
+      FM_FAKE_ENTER_LOG="$enters" FM_TASK_INBOX_SUBMIT_SPACING=0 \
+      FM_COMPOSER_HARNESS="${1:-}" FM_FAKE_FOOTER="${2:-? for shortcuts}" \
+      inbox_lib "$state" fm_task_inbox_confirm_submitted tmux sess:fm-t1 "$doorbell" fm-t1
+  }
+
+  : > "$log"; : > "$enters"; printf '%s' 'a half-typed user draft' > "$composer"
+  rc=0; confirm || rc=$?
+  [ "$rc" = 0 ] || fail "user text is not our doorbell and should confirm, got rc $rc"
+  [ ! -s "$enters" ] || fail "user text in the composer received an Enter"
+  [ "$(cat "$composer")" = 'a half-typed user draft' ] || fail "user text was changed: $(cat "$composer")"
+
+  : > "$log"; : > "$enters"; printf '%s' "$doorbell" > "$composer"
+  rc=0; confirm opencode 'esc interrupt' || rc=$?
+  [ "$rc" = 0 ] || fail "an opencode busy-queued doorbell should count as queued, got rc $rc"
+  [ ! -s "$enters" ] || fail "an opencode busy-queued doorbell received an Enter"
+  pass "inbox: the confirm step never presses Enter on user text or an opencode busy-queued doorbell"
 }
 
 test_idempotent_write_dedups_exact_body() {
@@ -1321,6 +1400,80 @@ test_watcher_escalates_once_after_budget() {
   pass "watcher: a spent ring budget emits exactly one ordinary stale wake for recovery"
 }
 
+# A watcher case whose pane is the composer stub (see make_composer_stub).
+composer_watch_case() {  # <name> -> echoes case dir
+  local dir
+  dir=$(setup_watch_case "$1")
+  fm_write_meta "$dir/state/t1.meta" "window=sess:fm-t1" "kind=ship" "harness=claude"
+  make_composer_stub "$dir"
+  : > "$dir/send.log"; : > "$dir/composer"
+  printf '%s' "$dir"
+}
+
+composer_steer_check() {  # <case-dir> [NAME=value...]
+  local dir=$1
+  shift
+  (
+    for assignment in "$@"; do export "${assignment?}"; done
+    PATH="$dir/fakebin:$PATH" FM_STATE_OVERRIDE="$dir/state" FM_SEND_LOG="$dir/send.log" \
+      FM_FAKE_COMPOSER="$dir/composer" FM_FAKE_DROP_ENTERS="$dir/drops" \
+      FM_TASK_INBOX_SUBMIT_SPACING=0 \
+      bash -c '. "$1" && inbox_steer_check sess:fm-t1 t1' _ "$WATCH" > "$dir/check.out" 2>&1
+  )
+}
+
+# A held marker escalates on the next poll while the doorbell is still in the
+# composer, even inside the grace window and on a pane that reads busy, and
+# exactly once; a composer that has cleared spends the marker quietly.
+test_watcher_escalates_a_held_doorbell_at_once() {
+  local dir state rec doorbell
+  dir=$(composer_watch_case held-escalate)
+  state="$dir/state"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "please continue")
+  doorbell=$(inbox_lib "$state" fm_task_inbox_doorbell_line "$rec")
+  printf '%s' "$doorbell" > "$dir/composer"
+  printf '%s\n' "${rec##*/}" > "$state/t1.inbox/.held"
+  composer_steer_check "$dir" FM_FAKE_FOOTER='esc to interrupt'
+  grep -qF 'held unsubmitted' "$state/.wake-queue" 2>/dev/null \
+    || fail "a held doorbell should escalate at once:"$'\n'"$(cat "$dir/check.out")"$'\n'"$(cat "$state/.wake-queue" 2>/dev/null)"
+  grep -qF "$rec" "$state/.wake-queue" || fail "the held-doorbell wake should name the record"
+  [ "$(cat "$state/t1.inbox/.escalated")" = "${rec##*/}" ] || fail "the held escalation should mark .escalated"
+  [ ! -e "$state/t1.inbox/.held" ] || fail "the held escalation should spend its marker"
+  [ ! -s "$dir/send.log" ] || fail "the held escalation submitted something:"$'\n'"$(cat "$dir/send.log")"
+  [ "$(cat "$dir/composer")" = "$doorbell" ] || fail "the held escalation changed the composer"
+  printf '%s\n' "${rec##*/}" > "$state/t1.inbox/.held"
+  composer_steer_check "$dir"
+  [ "$(grep -cF 'held unsubmitted' "$state/.wake-queue")" = 1 ] \
+    || fail "an already escalated record must not escalate again:"$'\n'"$(cat "$state/.wake-queue")"
+
+  dir=$(composer_watch_case held-cleared)
+  state="$dir/state"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "please continue")
+  printf '%s\n' "${rec##*/}" > "$state/t1.inbox/.held"
+  composer_steer_check "$dir"
+  [ ! -s "$state/.wake-queue" ] || fail "a cleared composer should not escalate:"$'\n'"$(cat "$state/.wake-queue")"
+  [ ! -e "$state/t1.inbox/.held" ] || fail "a cleared composer should spend the held marker"
+  pass "watcher: a held doorbell escalates once on the next poll, ahead of grace and busy; a cleared one stays quiet"
+}
+
+# The watcher's own re-ring that leaves its doorbell held escalates in the same
+# poll instead of spending the rest of the ring budget.
+test_watcher_ring_that_stays_held_escalates() {
+  local dir state rec doorbell
+  dir=$(composer_watch_case held-ring)
+  state="$dir/state"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "please continue")
+  doorbell=$(inbox_lib "$state" fm_task_inbox_doorbell_line "$rec")
+  age_path "$rec"
+  echo 99 > "$dir/drops"
+  composer_steer_check "$dir" FM_TASK_INBOX_GRACE_SECS=0 FM_TASK_INBOX_RING_MAX=99
+  grep -qF 'held unsubmitted' "$state/.wake-queue" 2>/dev/null \
+    || fail "a re-ring left held should escalate in the same poll:"$'\n'"$(cat "$dir/check.out")"$'\n'"$(cat "$state/.wake-queue" 2>/dev/null)"
+  [ "$(cat "$dir/composer")" = "$doorbell" ] \
+    || fail "the held re-ring must type the doorbell exactly once:"$'\n'"$(cat "$dir/composer")"
+  pass "watcher: a re-ring whose doorbell stays held escalates in the same poll"
+}
+
 test_watcher_dead_pane_escalates_once_without_ringing() {
   local dir state out log pid rec
   dir=$(setup_watch_case dead-pane)
@@ -1377,6 +1530,8 @@ test_doorbell_is_a_shell_noop
 test_doorbell_rejects_terminal_controls
 test_ring_skips_dead_agent
 test_ring_submits_its_own_stuck_doorbell
+test_ring_confirms_the_doorbell_left_the_composer
+test_confirm_leaves_other_text_and_queued_lines_alone
 test_idempotent_write_dedups_exact_body
 test_idempotent_write_prefilters_history
 test_idempotent_write_prefilter_preserves_exact_bodies
@@ -1421,5 +1576,7 @@ test_watcher_pays_fire_and_forget_retry_once
 test_watcher_holds_retry_while_the_worker_decides
 test_watcher_retry_keeps_a_newer_mark
 test_watcher_escalates_once_after_budget
+test_watcher_escalates_a_held_doorbell_at_once
+test_watcher_ring_that_stays_held_escalates
 test_watcher_dead_pane_escalates_once_without_ringing
 test_watcher_dead_pane_ignores_stale_busy_state
