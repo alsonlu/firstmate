@@ -102,6 +102,7 @@ Each effective `FM_HOME` contains private operational directories.
 - Captain preferences and optional shared captain preferences.
 - Learnings, backlog, briefs, scout reports, optional task status archives, and the optional per-task no-mistakes pipeline-spend ledger.
 - Per-task pstack worker records - `pstack.md`, `blast-radius.md`, and `decisions.tsv` under `data/<id>/` - whose contract `bin/fm-pstack-lib.sh` owns.
+- Per-task `data/<id>/portfolio` tags, whose first line names the second-brain portfolio project a task files under; `bin/fm-spawn.sh`'s `--portfolio` and `--origin` help owns how a spawn sets one.
 - Explicitly installed content-addressed extension packages under `data/extensions/packages/`.
 
 `state/` holds runtime records:
