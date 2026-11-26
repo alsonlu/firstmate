@@ -455,6 +455,46 @@ test_changed_dependency_selection_and_unmapped_failure() {
   pass "changed selection covers dependents, fails closed for live unmapped source, and accepts retired unconsumed source"
 }
 
+# A local-only fork's main carries commits origin/main lacks. Without --base, a
+# branch off that main must be charged only for its own changes, while a branch
+# off an origin/main that has moved past a stale local main keeps origin/main.
+test_changed_default_base_skips_local_main_commits() {
+  local tmp repo listed
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-default-base.XXXXXX")
+  repo="$tmp/repo"
+  init_changed_fixture_repo "$repo"
+  commit_change() {  # <file> <message>
+    printf '\n' >>"$repo/$1"
+    git -C "$repo" add "$1"
+    git -C "$repo" -c user.name=test -c user.email=test@example.invalid commit -qm "$2"
+  }
+  git -C "$repo" checkout -q -B main
+  git -C "$repo" update-ref refs/remotes/origin/main HEAD
+  commit_change bin/fm-control-lib.sh local-fork-commit
+  git -C "$repo" checkout -q -b fm/task
+  commit_change tests/fm-brief.test.sh task-change
+
+  listed=$(cd "$repo" && bin/fm-test-run.sh --list --changed 2>"$tmp/err")
+  [ "$listed" = tests/fm-brief.test.sh ] \
+    || fail "a branch off a local fork main was charged for main's own commits: $listed"
+  assert_grep 'changed-file base: local main' "$tmp/err" "the local main base was not announced"
+  listed=$(cd "$repo" && bin/fm-test-run.sh --list --changed --base origin/main 2>/dev/null)
+  assert_contains "$listed" tests/fm-session-start.test.sh "an explicit --base origin/main must still count the fork commit"
+
+  git -C "$repo" checkout -q -b upstream main
+  commit_change bin/fm-timeout-lib.sh upstream-commit
+  git -C "$repo" update-ref refs/remotes/origin/main HEAD
+  git -C "$repo" checkout -q -b fm/upstream-task
+  commit_change tests/fm-ask-user-authority.test.sh upstream-task-change
+  listed=$(cd "$repo" && bin/fm-test-run.sh --list --changed 2>"$tmp/err")
+  [ "$listed" = tests/fm-ask-user-authority.test.sh ] \
+    || fail "a branch off an origin/main ahead of local main did not compare against origin/main: $listed"
+  assert_no_grep 'changed-file base: local main' "$tmp/err" "a stale local main was chosen as the base"
+
+  rm -rf "$tmp"
+  pass "changed without --base skips a local fork main's own commits and keeps origin/main otherwise"
+}
+
 # A direct test reference is per-script evidence. Widening it to the referencing
 # test's whole family is what turned a one-line change to a shared helper into
 # every real-Herdr E2E, including scripts with no dependency on it at all.
@@ -2005,6 +2045,7 @@ test_changed_runner_surfaces_select_their_family
 test_shell_line_ending_policy_selects_runner_contract
 test_changed_remote_inheritance_selects_generation_contract
 test_changed_dependency_selection_and_unmapped_failure
+test_changed_default_base_skips_local_main_commits
 test_changed_bin_reference_selects_per_script_not_per_family
 test_changed_uses_bounded_automatic_concurrency
 test_windows_posix_mode_emulation_does_not_fail_parallel_runs
