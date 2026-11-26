@@ -601,6 +601,33 @@ inbox_steer_escalate_unavailable() {  # <window> <task> <record>
   wake "$reason"
 }
 
+# A ring left its own doorbell held unsubmitted (bin/fm-task-inbox-lib.sh
+# .held). Escalate at once if the composer still holds it, ahead of the grace
+# and busy checks that would otherwise hold it for minutes; a cleared composer
+# spends the marker and leaves the ladder in charge.
+inbox_steer_held_check() {  # <window> <task> <record>
+  local w=$1 task=$2 rec=$3 line
+  if line=$(fm_task_inbox_doorbell_line "$rec") \
+    && FM_COMPOSER_HARNESS=$(window_harness "$w") \
+      fm_task_inbox_composer_holds "$(window_backend "$w")" "$w" "$line" "$(window_label "$w")"; then
+    inbox_steer_escalate_held "$w" "$task" "$rec"
+  fi
+  fm_task_inbox_clear_held "$STATE" "$task" || true
+}
+
+inbox_steer_escalate_held() {  # <window> <task> <record>
+  local w=$1 task=$2 rec=$3 reason
+  reason="stale: $w (unread firstmate instruction: the doorbell for $rec is still held unsubmitted in the worker's composer after its Enter retries; inspect the worker)"
+  [ -f "$rec" ] || return 0
+  fm_wake_append stale "$w" "$reason" || exit 1
+  if ! fm_task_inbox_record_escalated "$STATE" "$task" "$rec"; then
+    echo "error: stale wake was queued for $task but its inbox escalation marker could not be written" >&2
+    exit 1
+  fi
+  fm_task_inbox_clear_held "$STATE" "$task" || true
+  wake "$reason"
+}
+
 # inbox_steer_busy: the steering-inbox delivery guard. Every backend keeps the
 # recorded task's busy verdict (window_is_busy). T3 Code alone also treats its
 # native uncertainty as busy (fm_busy_is_busy), so a doorbell waits for proven
@@ -623,6 +650,9 @@ inbox_steer_busy() {  # <window> <backend> <task> <tail40>
 # being healthy, while an unacknowledged instruction can still be a stuck steer.
 inbox_steer_check() {  # <window> <task>
   local w=$1 task=$2 action verb rec count tail40 reason='' ring_rc backend agent_state
+  if rec=$(fm_task_inbox_held_record "$STATE" "$task"); then
+    inbox_steer_held_check "$w" "$task" "$rec"
+  fi
   action=$(fm_task_inbox_due_action "$STATE" "$task") || return 0
   verb=${action%% *}
   [ "$verb" != quiet ] || return 0
@@ -675,6 +705,7 @@ inbox_steer_check() {  # <window> <task>
         inbox_steer_escalate_unavailable "$w" "$task" "$rec"
         return 0
       fi
+      [ "$ring_rc" -ne 4 ] || inbox_steer_escalate_held "$w" "$task" "$rec"
       if ! fm_task_inbox_record_ring "$STATE" "$task" "$rec"; then
         if [ ! -f "$rec" ]; then
           fm_task_inbox_due_action "$STATE" "$task" >/dev/null || true
