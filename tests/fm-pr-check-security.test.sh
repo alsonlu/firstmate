@@ -198,6 +198,10 @@ case " $* " in
   *" api repos/"*"/commits/"*"/statuses?per_page=100 "*)
     printf '%s\n' '[[]]'
     ;;
+  *" api --paginate repos/"*"/pulls/"*"/files?per_page=100 "*)
+    # The merge's blast-radius gate reads the changed files; none here.
+    printf '%s\n' '[]'
+    ;;
   *" api --paginate repos/"*"/rules/branches/"*merge_queue*)
     ;;
   *" api --paginate repos/"*"/rules/branches/"*)
