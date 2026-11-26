@@ -3870,6 +3870,7 @@ watcher_cleanup() {
   # Quietly: a stop usually lands inside the waited event wait, and bash would
   # report the group it kills here as a "Terminated" job line on stderr.
   fm_active_check_stop 2>/dev/null || cleanup_status=1
+  "$SCRIPT_DIR/fm-stay-awake.sh" release "$STATE" "${WATCHER_PID:-}" 2>/dev/null || true
   fm_check_output_cleanup
   fm_capture_output_cleanup
   fm_wait_tmp_cleanup
@@ -4111,6 +4112,8 @@ while :; do
   # Liveness beacon for fm-guard.sh: a fresh mtime here means a watcher is
   # alive. Supervision scripts warn when this goes stale with tasks in flight.
   touch "$STATE/.last-watcher-beat"
+  # Hold caffeinate while work is in flight (bin/fm-stay-awake.sh owns the rules).
+  "$SCRIPT_DIR/fm-stay-awake.sh" tick "$STATE" "$CONFIG" "$WATCHER_PID" 2>/dev/null || true
 
   # Opt-in fleet activity ledger (docs/fleet-ledger.md): pick up newly appended
   # status lines before this cycle can exit on a wake. Off costs one file test.
