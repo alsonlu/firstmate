@@ -41,7 +41,9 @@
 #                   parallel hints, falling back to serial weights if missing.
 #                   Every other selection uses serial weights alone.
 #                   Equal weights are ordered by path under LC_ALL=C.
-#   --base <ref>    with --changed, compare against this ref (default: origin/main)
+#   --base <ref>    with --changed, compare against this ref (default: origin/main,
+#                   or the local main branch when it carries commits HEAD shares
+#                   that origin/main lacks, as a local-only fork's main does)
 #   --exclude-family <name>
 #                   drop scripts whose primary family matches <name> after selection
 #                   (repeatable; portable CI lanes exclude real-herdr-gated so the
@@ -176,7 +178,7 @@ CHECK_COVERAGE=0
 AGGREGATE_OUT=
 FAMILY=
 LANE=
-BASE_REF=origin/main
+BASE_REF=
 JSON_PATH=
 SCRIPTS=()
 EXCLUDE_FAMILIES=()
@@ -1942,6 +1944,23 @@ families_for_changed_path() {
   esac
 }
 
+# The default --changed base. A local main whose fork point with HEAD descends
+# from origin/main's holds commits that are already landed locally, so charging
+# them to every branch would select their suites on every run.
+default_changed_base() {
+  local origin_point local_point
+  if git -C "$ROOT" rev-parse --verify -q refs/heads/main >/dev/null \
+    && origin_point=$(git -C "$ROOT" merge-base origin/main HEAD 2>/dev/null) \
+    && local_point=$(git -C "$ROOT" merge-base refs/heads/main HEAD 2>/dev/null) \
+    && [ "$origin_point" != "$local_point" ] \
+    && git -C "$ROOT" merge-base --is-ancestor "$origin_point" "$local_point"; then
+    log "changed-file base: local main (it carries commits origin/main lacks; pass --base to override)"
+    printf '%s\n' refs/heads/main
+  else
+    printf '%s\n' origin/main
+  fi
+}
+
 select_changed() {
   local base=$1 path entry fam script_name s
   local -a wanted_families=()
@@ -2374,6 +2393,7 @@ case "${MODE:-}" in
     SELECTION_DESC="proven-isolated"
     ;;
   changed)
+    [ -n "$BASE_REF" ] || BASE_REF=$(default_changed_base)
     select_changed "$BASE_REF"
     SELECTION_DESC="changed:base=$BASE_REF"
     ;;
