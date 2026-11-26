@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Spawn a direct report: a crewmate in a treehouse or Orca worktree, or a
 # secondmate in its isolated firstmate home.
-# Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait]
-#        fm-spawn.sh <task-id> <project-dir> --scout [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait]
+# Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--portfolio <slug>] [--origin <task-id>] [--backend <name>] [--herdr-resume-lock-wait]
+#        fm-spawn.sh <task-id> <project-dir> --scout [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--portfolio <slug>] [--origin <task-id>] [--backend <name>] [--herdr-resume-lock-wait]
 #        fm-spawn.sh <task-id> [<firstmate-home>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--backend <name>] --secondmate
 #   --mode and --yolo are this task's delivery contract, REQUIRED for every ship
 #   spawn and refused on --scout and --secondmate spawns. Firstmate resolves both
@@ -50,6 +50,15 @@
 #   prints a one-line deviation notice and continues, because the registered
 #   prefix is the captain's standing preference and the brief agreement above
 #   already guarantees the worker's instructions match the branch.
+#   --portfolio <slug> tags a ship or scout task with a second-brain portfolio
+#   project by writing data/<id>/portfolio (first line = slug), which Chartroom
+#   reads to file the task. Without it, --origin <task-id> copies that task's
+#   tag; with neither, the tag is copied from the task its backlog body names on
+#   an "Origin: <id>" or "Captain hold origin: <id>" line. An existing tag is
+#   kept when no source applies, so a relaunch keeps it, and a promotion keeps
+#   it because the task id and its data directory do not change. A task left
+#   with no tag gets a one-line notice on stderr. Both flags are refused on
+#   --secondmate.
 #   --base-branch is the optional branch selected at intake for a ship or scout
 #   to start from and target instead of origin's default branch. A fresh launch
 #   resets its pooled copy to origin/<branch>, refusing when the project has no
@@ -996,6 +1005,49 @@ fm_refuse_if_gate_agent
 # Skip the watcher guard when re-exec'd for one pair of a batch (FM_SPAWN_NO_GUARD is
 # set by the batch loop below), so the guard runs once for the batch, not once per pair.
 [ -n "${FM_SPAWN_NO_GUARD:-}" ] || "$FM_ROOT/bin/fm-guard.sh" || true
+
+# The portfolio tag (the header's --portfolio paragraph owns the contract).
+spawn_portfolio_slug_valid() {  # <slug>
+  case "$1" in '' | [!a-z0-9]* | *[!a-z0-9._-]*) return 1 ;; esac
+}
+
+spawn_portfolio_of() {  # <task-id> -> that task's valid tag, or 1
+  local file="$DATA/$1/portfolio" slug=''
+  [ -f "$file" ] && [ ! -L "$file" ] || return 1
+  IFS= read -r slug <"$file" || [ -n "$slug" ] || return 1
+  spawn_portfolio_slug_valid "$slug" || return 1
+  printf '%s\n' "$slug"
+}
+
+spawn_backlog_origin() {  # -> the origin task id this task's backlog body names, or 1
+  local out origin
+  out=$(fm_backlog_row_show "$DATA" "$ID" --full 2>/dev/null) || return 1
+  origin=$(printf '%s\n' "$out" | sed -n 's/^  body: //p' | head -1 |
+    grep -oE '(Captain hold origin|Origin): [A-Za-z0-9._-]+' | head -1 | sed 's/^.*: //; s/[.]*$//')
+  [ -n "$origin" ] && [ "$origin" != "$ID" ] && fm_pr_task_id_valid "$origin" || return 1
+  printf '%s\n' "$origin"
+}
+
+spawn_record_portfolio() {
+  local slug='' origin file="$DATA/$ID/portfolio" tmp=''
+  if [ "$PORTFOLIO_SET" -eq 1 ]; then
+    slug=$PORTFOLIO_ARG
+  elif [ "$ORIGIN_SET" -eq 1 ]; then
+    slug=$(spawn_portfolio_of "$ORIGIN_ARG") || slug=
+  elif ! spawn_portfolio_of "$ID" >/dev/null && origin=$(spawn_backlog_origin); then
+    slug=$(spawn_portfolio_of "$origin") || slug=
+  fi
+  if [ -n "$slug" ]; then
+    if ! { mkdir -p "$DATA/$ID" && tmp=$(mktemp "$DATA/$ID/.portfolio.XXXXXX") &&
+      printf '%s\n' "$slug" >"$tmp" && mv -f "$tmp" "$file"; }; then
+      [ -z "$tmp" ] || rm -f -- "$tmp"
+      echo "warning: could not record portfolio $slug in $file" >&2
+    fi
+  fi
+  spawn_portfolio_of "$ID" >/dev/null ||
+    echo "notice: $ID has no portfolio tag ($file); spawn with --portfolio <slug> or --origin <task-id> to file it under a portfolio project" >&2
+}
+
 KIND=ship
 KIND_SET=0
 HARNESS_ARG=
@@ -1023,6 +1075,10 @@ UPSTREAM_CONSENT_SET=0
 TRACEPARENT_SET=0
 ACCOUNT_ARG=
 ACCOUNT_SET=0
+PORTFOLIO_ARG=
+PORTFOLIO_SET=0
+ORIGIN_ARG=
+ORIGIN_SET=0
 RELAUNCH=0
 # Opt-in only: exact-resume presentation-order lock waits instead of refusing.
 # Absent/unset keeps upstream refuse-on-contention. See header.
@@ -1074,6 +1130,14 @@ for a in "$@"; do
     base-branch)
       BASE_BRANCH=$a
       BASE_BRANCH_SET=1
+      ;;
+    portfolio)
+      PORTFOLIO_ARG=$a
+      PORTFOLIO_SET=1
+      ;;
+    origin)
+      ORIGIN_ARG=$a
+      ORIGIN_SET=1
       ;;
     upstream-consent)
       UPSTREAM_CONSENT=$a
@@ -1165,6 +1229,16 @@ for a in "$@"; do
     ACCOUNT_ARG=${a#--account=}
     ACCOUNT_SET=1
     ;;
+  --portfolio) want_value=portfolio ;;
+  --portfolio=*)
+    PORTFOLIO_ARG=${a#--portfolio=}
+    PORTFOLIO_SET=1
+    ;;
+  --origin) want_value=origin ;;
+  --origin=*)
+    ORIGIN_ARG=${a#--origin=}
+    ORIGIN_SET=1
+    ;;
   *) POS+=("$a") ;;
   esac
 done
@@ -1216,6 +1290,20 @@ fi
   echo "error: --account requires a non-empty value" >&2
   exit 1
 }
+if [ "$PORTFOLIO_SET" -eq 1 ] || [ "$ORIGIN_SET" -eq 1 ]; then
+  [ "$KIND" != secondmate ] || {
+    echo "error: --portfolio and --origin tag ships and scouts; a secondmate is not a portfolio task" >&2
+    exit 1
+  }
+  if [ "$PORTFOLIO_SET" -eq 1 ] && ! spawn_portfolio_slug_valid "$PORTFOLIO_ARG"; then
+    echo "error: --portfolio requires a slug of lowercase letters, digits, '.', '_' or '-', starting with a letter or digit" >&2
+    exit 1
+  fi
+  if [ "$ORIGIN_SET" -eq 1 ] && ! fm_pr_task_id_valid "$ORIGIN_ARG"; then
+    echo "error: --origin requires a valid task id" >&2
+    exit 1
+  fi
+fi
 # A secondmate, local or remote, launches on its own per-mate pin, so --account
 # is refused here, before the remote route could ignore it.
 [ "$ACCOUNT_SET" -eq 0 ] || [ "$KIND" != secondmate ] || {
@@ -2183,6 +2271,8 @@ if [ "${#POS[@]}" -gt 0 ] && [ "${POS[0]}" != "$idpart" ] && case "$idpart" in *
   [ "$BASE_BRANCH_SET" -eq 0 ] || shared_args+=(--base-branch "$BASE_BRANCH")
   [ "$HERDR_RESUME_LOCK_WAIT" -eq 0 ] || shared_args+=(--herdr-resume-lock-wait)
   [ "$ACCOUNT_SET" -eq 0 ] || shared_args+=(--account "$ACCOUNT_ARG")
+  [ "$PORTFOLIO_SET" -eq 0 ] || shared_args+=(--portfolio "$PORTFOLIO_ARG")
+  [ "$ORIGIN_SET" -eq 0 ] || shared_args+=(--origin "$ORIGIN_ARG")
   for pair in "${POS[@]}"; do
     case "$pair" in
     *=*) : ;;
@@ -8323,4 +8413,5 @@ SPAWN_ACCOUNT=
 # Opt-in Herdr project groups (docs/herdr-backend.md "Project groups") tag the
 # new endpoint now rather than at the next watcher poll; off costs one file test.
 [ ! -e "$CONFIG/herdr-project-groups" ] || [ "$BACKEND" != herdr ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-herdr-groups.sh" sync "$ID" || true
+[ "$KIND" = secondmate ] || spawn_record_portfolio
 echo "spawned $ID harness=$HARNESS kind=$KIND$SPAWN_DELIVERY window=$META_WINDOW worktree=$WT$SPAWN_ACCOUNT"
