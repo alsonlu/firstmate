@@ -51,6 +51,9 @@
 # a UTC `Captain hold set:` timestamp in the task body: repeating an active
 # hold preserves the existing timestamp, while re-holding released work starts
 # a new lifecycle. A task already closed is refused rather than reopened.
+# `hold` also copies the nearest second-brain portfolio tag (data/<id>/portfolio)
+# along the task's origin chain (--origin, else its body's origin line) onto the
+# task, keeping a tag it already has.
 # `--origin` also records the origin on a `Captain hold origin:` body line, which
 # `complete` and `verify` check. The reason may hold parentheses and line breaks:
 # tasks-axi refuses them, so `hold` escapes them where it writes the reason and
@@ -1166,6 +1169,48 @@ verify_entry_durable() {  # <origin-or-empty> <entry>; prints "<id> <how> <origi
   printf '%s %s %s\n' "$id" "$how" "$origin_state"
 }
 
+# Copy the second-brain portfolio tag (data/<id>/portfolio) onto a held task
+# from the nearest tagged task along its origin chain, as bin/fm-spawn.sh does
+# at dispatch. Best effort: an existing tag is kept and a missing one never
+# fails the hold.
+portfolio_slug_of() {  # <task-id> -> that task's valid tag, or 1
+  local file="$DATA/$1/portfolio" slug=''
+  [ -f "$file" ] && [ ! -L "$file" ] || return 1
+  IFS= read -r slug <"$file" || [ -n "$slug" ] || return 1
+  case "$slug" in '' | [!a-z0-9]* | *[!a-z0-9._-]*) return 1 ;; esac
+  printf '%s\n' "$slug"
+}
+
+portfolio_body_origin() {  # <task-id> -> the origin its backlog body names, or 1
+  local out origin
+  out=$(fm_backlog_row_show "$DATA" "$1" --full 2>/dev/null) || return 1
+  origin=$(printf '%s\n' "$out" | sed -n 's/^  body: //p' | head -1 |
+    grep -oE '(Captain hold origin|Origin): [A-Za-z0-9._-]+' | head -1 | sed 's/^.*: //; s/[.]*$//')
+  [ -n "$origin" ] || return 1
+  printf '%s\n' "$origin"
+}
+
+inherit_portfolio() {  # <task-id> [<origin-id>]
+  local id=$1 cur=${2:-} slug='' hops=0 seen=" $1 " tmp
+  portfolio_slug_of "$id" >/dev/null && return 0
+  [ -n "$cur" ] || cur=$(portfolio_body_origin "$id") || return 0
+  while [ -n "$cur" ] && [ "$hops" -lt 10 ]; do
+    case "$seen" in *" $cur "*) return 0 ;; esac
+    seen="$seen$cur "
+    if slug=$(portfolio_slug_of "$cur"); then
+      mkdir -p "$DATA/$id" && tmp=$(mktemp "$DATA/$id/.portfolio.XXXXXX") || return 0
+      if printf '%s\n' "$slug" >"$tmp" && mv -f "$tmp" "$DATA/$id/portfolio"; then
+        return 0
+      fi
+      rm -f -- "$tmp"
+      return 0
+    fi
+    cur=$(portfolio_body_origin "$cur") || return 0
+    hops=$((hops + 1))
+  done
+  return 0
+}
+
 command_hold() {
   local id=${1:-} title='' reason='' repo='' origin='' until='' show state existing_title body='' hold_kind hold_set occurrence
   local existing_hold_kind='' existing_held='' preserve_hold_set=0 stored_reason original_body='' hold_status=0
@@ -1278,6 +1323,7 @@ command_hold() {
   if [ -n "$origin" ]; then
     write_hold_origin "$id" "$(show_field "$show" body)" "$origin" || exit $?
   fi
+  inherit_portfolio "$id" "$origin"
   printf '%s\n' "$id"
 }
 
