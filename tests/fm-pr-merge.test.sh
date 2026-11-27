@@ -914,6 +914,30 @@ test_github_merged_outcome_is_verified() {
   pass "fm-pr-merge verifies a genuinely merged GitHub pull request"
 }
 
+test_merge_arms_deploy_watch_best_effort() {
+  local case_dir rc
+  case_dir=$(make_case github-deploy-watch)
+  mkdir -p "$case_dir/wt"
+  add_gh_mocks "$case_dir" 1212121212121212121212121212121212121212
+  : > "$case_dir/gh-axi.log"
+  printf 'project soon /bin/true\n' > "$case_dir/home/config/deploy-probes"
+
+  set +e
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/52 \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 0 "$rc" "github-deploy-watch: a deploy watch that cannot arm must not fail the merge"
+  assert_grep 'verified: https://github.com/example/repo/pull/52 is merged' \
+    "$case_dir/stdout" "github-deploy-watch: the merge was not reported"
+  assert_grep 'deadline-hours' "$case_dir/stderr" \
+    "github-deploy-watch: the merge did not consult the project's deploy probe"
+  assert_grep 'could not arm its deploy watch' "$case_dir/stderr" \
+    "github-deploy-watch: the unarmed watch was not reported"
+  pass "fm-pr-merge consults the deploy probe after a merge and reports a watch it could not arm"
+}
+
 test_github_verified_merge_requires_poll_recording() {
   local case_dir rc
   case_dir=$(make_case github-poll-recording-fails)
@@ -3602,6 +3626,7 @@ test_github_failed_merge_names_an_observed_landed_state
 test_github_without_gh_still_uses_gh_axi_merge
 test_github_without_gh_failed_read_keeps_bookkeeping
 test_github_merged_outcome_is_verified
+test_merge_arms_deploy_watch_best_effort
 test_github_verified_merge_requires_poll_recording
 test_github_queued_outcome_is_verified
 test_github_queue_required_refusal_names_retry_flags
