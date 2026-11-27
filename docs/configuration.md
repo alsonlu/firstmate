@@ -2004,6 +2004,15 @@ A malformed or unreadable file refuses every fresh ship or scout spawn until it 
 Firstmate cannot see which part of a worker's life uses the resource, so the number bounds whole workers from launch to handoff, and the tightest resource every worker needs should decide it.
 [`bin/fm-project-capacity-lib.sh`](../bin/fm-project-capacity-lib.sh) owns the file format, what holds a place, and why concurrent spawns cannot both take the last one.
 
+## Deploy probes (config/deploy-probes)
+
+The optional local, gitignored `config/deploy-probes` names a prod-version probe for each project with a deploy step, so a merged PR is not reported as live before prod runs it.
+It holds one line per project, `<project> <deadline-hours> <probe executable> [args...]`, where the project is the clone's directory name and the probe prints the build id prod runs, a hex commit sha.
+After `bin/fm-pr-merge.sh` merges a GitHub PR for such a project, it registers a watch that polls the probe and fires once prod contains the merge commit.
+If prod has not reached it within the deadline, the watch wakes firstmate instead, so a deploy that never lands is surfaced rather than silently waiting.
+A ship is live only when `bin/fm-deploy-live.sh status <task-id>` says so.
+[`bin/fm-deploy-live.sh`](../bin/fm-deploy-live.sh) owns the file format and the watch.
+
 ## Crew dispatch profiles (config/crew-dispatch.json)
 
 `config/crew-dispatch.json` is an optional local, gitignored file containing natural-language rules that firstmate reads before dispatching a crewmate or scout.

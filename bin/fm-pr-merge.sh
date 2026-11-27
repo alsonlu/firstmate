@@ -137,6 +137,9 @@
 # setting, which the merge API applies, and imposing squash there would override
 # that convention rather than mirror the GitHub default.
 #
+# Once a merge lands, bin/fm-deploy-live.sh arms a deploy watch for a project
+# that registers a prod probe in config/deploy-probes; its header owns the
+# config and the rule that only the watch reports a ship live.
 # A GitLab merge is refused unless every pre-merge condition holds, each read
 # live at merge time rather than taken from recorded metadata: the merge request
 # is open, detailed_merge_status is mergeable, has_conflicts is false,
@@ -2157,3 +2160,9 @@ case "$outcome_rc" in
     printf 'actionable: merged %s but could not record the outcome for supervision\n' "$URL" >&2
     ;;
 esac
+
+# Merged is not live: a project with a registered prod probe gets a deploy
+# watch, and only that watch's outcome says the ship is live. Best effort, so a
+# watch that cannot be armed never changes the merge's own exit status.
+"$SCRIPT_DIR/fm-deploy-live.sh" arm "$ID" "$URL" ||
+  printf 'actionable: merged %s but could not arm its deploy watch\n' "$URL" >&2
