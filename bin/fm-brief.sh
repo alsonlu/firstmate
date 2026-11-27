@@ -801,6 +801,11 @@ case "$MODE" in
   *)  # no-mistakes
     SETUP2="
 2. Run \`no-mistakes doctor\`; if it reports the repo is not initialized here, run \`no-mistakes init\`."
+    # A listed Cloudflare Access host with an expired sign-in fails the review run partway through.
+    if [ -s "$CONFIG/cf-access-hosts" ]; then
+      SETUP2="$SETUP2
+3. Before every \`no-mistakes axi run\` and \`respond\`, run \`$(shell_quote "$FM_ROOT/bin/fm-cf-access-preflight.sh") preflight\`. If it exits non-zero, append \`blocked [key=cf-access] [at=<epoch>]:\` with its one line and stop: every lane waiting on that sign-in resumes on the same login."
+    fi
     ;;
 esac
 RULE1=$(fm_ship_rule_one "$MODE" "$ID" "$BRANCH" "$FORGE" "$BASE_BRANCH") || exit 1

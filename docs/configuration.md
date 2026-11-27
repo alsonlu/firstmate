@@ -2673,6 +2673,13 @@ A backup remote named `origin`, absent from the project clone, or pointing at on
 The files are static, never executed, and local to each home rather than part of secondmate inherited configuration.
 `bin/fm-external-review-lib.sh`'s header owns the readers, and [`docs/external-review-forge.md`](external-review-forge.md) owns the backup rule and its teardown consequence.
 
+## Cloudflare Access sign-ins (config/cf-access-hosts)
+
+`config/cf-access-hosts` is an optional local, gitignored list of Cloudflare Access hosts the review agent signs in to, one host per line, with `#` comments.
+When it is present, `bin/fm-brief.sh` makes every no-mistakes ship brief run `bin/fm-cf-access-preflight.sh preflight` before each `axi run` and `respond`, and a failing preflight becomes one `blocked [key=cf-access]` line, so every waiting lane resumes on the same login.
+`bin/fm-cf-access-preflight.sh arm` also registers `state/cf-access.check.sh`, which wakes once when a listed host has no token or one expiring within the hour.
+The script's header owns the token lookup, thresholds, and report record.
+
 ## Watched tool updates (config/watched-tools.json)
 
 `config/watched-tools.json` is an optional local, gitignored list of the tools this home depends on.
