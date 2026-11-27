@@ -546,6 +546,74 @@ test_recorded_dispatch_selection_allows_recorded_override() {
   pass "a task override with its reason permits a different launch and is recorded"
 }
 
+test_rule_flag_refuses_a_profile_outside_the_named_rule() {
+  local rec id out status
+  id=profile-rule-differs-z14
+  rec=$(make_spawn_case profile-rule-differs claude "$id")
+  read_case_record "$rec"
+  enable_dispatch_profile "$HOME_DIR"
+  record_dispatch "$HOME_DIR" "$id" off
+
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" \
+    "$id" "$PROJ_DIR" --harness codex --model gpt-5 --effort high --rule 1)
+  status=$?
+  expect_code 1 "$status" "a profile outside the named rule should be refused"
+  assert_contains "$out" 'is not a profile of dispatch rule 1' "spawn did not name the rule mismatch"
+  assert_absent "$HOME_DIR/state/$id.meta" "a rule mismatch should refuse before task publication"
+  assert_equals '' "$(cat "$LAUNCH_LOG")" "a rule mismatch must not create a worker"
+  pass "--rule refuses a launch profile that differs from the named rule"
+}
+
+test_rule_flag_allows_matching_profile_and_records_the_rule() {
+  local rec id out status
+  id=profile-rule-match-z14
+  rec=$(make_spawn_case profile-rule-match claude "$id")
+  read_case_record "$rec"
+  enable_dispatch_profile "$HOME_DIR"
+  record_dispatch "$HOME_DIR" "$id" off
+
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" \
+    "$id" "$PROJ_DIR" --harness codex --model gpt-5 --effort medium --rule default)
+  status=$?
+  expect_code 0 "$status" "the default rule's own profile should launch: $out"
+  assert_grep 'dispatch_rule=default' "$HOME_DIR/state/$id.meta" "task record omitted the matched rule"
+  pass "--rule allows the rule's own profile and records it"
+}
+
+test_rule_flag_override_records_the_departure() {
+  local rec id out status
+  id=profile-rule-override-z14
+  rec=$(make_spawn_case profile-rule-override claude "$id")
+  read_case_record "$rec"
+  enable_dispatch_profile "$HOME_DIR"
+  record_dispatch "$HOME_DIR" "$id" off
+
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" \
+    "$id" "$PROJ_DIR" --harness codex --model gpt-5 --effort high --rule 1 \
+    --dispatch-override 'design revision needs the stronger model')
+  status=$?
+  expect_code 0 "$status" "an override with a reason should permit the departure: $out"
+  assert_grep 'dispatch_override=design revision needs the stronger model' "$HOME_DIR/state/$id.meta" "task record omitted the override"
+  assert_grep 'dispatch_rule=1' "$HOME_DIR/state/$id.meta" "task record omitted the matched rule"
+  pass "--rule with an override reason launches and records both"
+}
+
+test_rule_flag_refuses_a_missing_rule() {
+  local rec id out status
+  id=profile-rule-missing-z14
+  rec=$(make_spawn_case profile-rule-missing claude "$id")
+  read_case_record "$rec"
+  enable_dispatch_profile "$HOME_DIR"
+  record_dispatch "$HOME_DIR" "$id" off
+
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" \
+    "$id" "$PROJ_DIR" --harness grok --model grok-4 --effort high --rule 7)
+  status=$?
+  expect_code 1 "$status" "a rule number past the configured rules should be refused"
+  assert_contains "$out" 'dispatch rule 7 does not exist' "spawn did not name the missing rule"
+  pass "--rule refuses a rule that is not configured"
+}
+
 test_recorded_dispatch_selection_leaves_unset_effort_unbound() {
   local rec id out status
   id=profile-selected-fallback-z13
@@ -3035,6 +3103,10 @@ test_active_dispatch_profile_allows_explicit_harness
 test_recorded_dispatch_selection_refuses_conflicting_flags
 test_recorded_dispatch_selection_allows_matching_flags
 test_recorded_dispatch_selection_allows_recorded_override
+test_rule_flag_refuses_a_profile_outside_the_named_rule
+test_rule_flag_allows_matching_profile_and_records_the_rule
+test_rule_flag_override_records_the_departure
+test_rule_flag_refuses_a_missing_rule
 test_recorded_dispatch_selection_leaves_unset_effort_unbound
 test_recorded_dispatch_selection_refuses_raw_launch_without_override
 test_active_dispatch_without_task_record_is_refused

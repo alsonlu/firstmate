@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Spawn a direct report: a crewmate in a treehouse or Orca worktree, or a
 # secondmate in its isolated firstmate home.
-# Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--portfolio <slug>] [--origin <task-id>] [--backend <name>] [--herdr-resume-lock-wait]
-#        fm-spawn.sh <task-id> <project-dir> --scout [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--portfolio <slug>] [--origin <task-id>] [--backend <name>] [--herdr-resume-lock-wait]
+# Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--rule <n|default>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--portfolio <slug>] [--origin <task-id>] [--backend <name>] [--herdr-resume-lock-wait]
+#        fm-spawn.sh <task-id> <project-dir> --scout [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--rule <n|default>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--portfolio <slug>] [--origin <task-id>] [--backend <name>] [--herdr-resume-lock-wait]
 #        fm-spawn.sh <task-id> [<firstmate-home>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--backend <name>] --secondmate
 #   --mode and --yolo are this task's delivery contract, REQUIRED for every ship
 #   spawn and refused on --scout and --secondmate spawns. Firstmate resolves both
@@ -50,6 +50,12 @@
 #   prints a one-line deviation notice and continues, because the registered
 #   prefix is the captain's standing preference and the brief agreement above
 #   already guarantees the worker's instructions match the branch.
+#   --rule <n|default> names the config/crew-dispatch.json rule (1-based index,
+#   or "default") the intake matched. The launch harness, model and effort must
+#   equal one of that rule's profiles, or the spawn refuses unless
+#   --dispatch-override <reason> records the departure; the rule is recorded in
+#   state/<id>.meta as dispatch_rule. It is refused without an active
+#   config/crew-dispatch.json, on a secondmate, and on a relaunch.
 #   --portfolio <slug> tags a ship or scout task with a second-brain portfolio
 #   project by writing data/<id>/portfolio (first line = slug), which Chartroom
 #   reads to file the task. Without it, --origin <task-id> copies that task's
@@ -1054,6 +1060,7 @@ HARNESS_ARG=
 MODEL=
 EFFORT=
 DISPATCH_OVERRIDE=
+DISPATCH_RULE=
 BACKEND_ARG=
 MODE=
 YOLO=
@@ -1107,6 +1114,7 @@ for a in "$@"; do
       EFFORT_SET=1
       ;;
     dispatch-override) DISPATCH_OVERRIDE=$a ;;
+    rule) DISPATCH_RULE=$a ;;
     hermes-profile)
       HERMES_PROFILE=$a
       HERMES_PROFILE_SET=1
@@ -1187,6 +1195,8 @@ for a in "$@"; do
     ;;
   --dispatch-override) want_value=dispatch-override ;;
   --dispatch-override=*) DISPATCH_OVERRIDE=${a#--dispatch-override=} ;;
+  --rule) want_value=rule ;;
+  --rule=*) DISPATCH_RULE=${a#--rule=} ;;
   --hermes-profile) want_value=hermes-profile ;;
   --hermes-profile=*) HERMES_PROFILE=${a#--hermes-profile=}; HERMES_PROFILE_SET=1 ;;
   --backend) want_value=backend ;;
@@ -2260,6 +2270,7 @@ if [ "${#POS[@]}" -gt 0 ] && [ "${POS[0]}" != "$idpart" ] && case "$idpart" in *
   [ -z "$MODEL" ] || shared_args+=(--model "$MODEL")
   [ -z "$EFFORT" ] || shared_args+=(--effort "$EFFORT")
   [ -z "$DISPATCH_OVERRIDE" ] || shared_args+=(--dispatch-override "$DISPATCH_OVERRIDE")
+  [ -z "$DISPATCH_RULE" ] || shared_args+=(--rule "$DISPATCH_RULE")
   [ "$HERMES_PROFILE_SET" -eq 0 ] || shared_args+=(--hermes-profile "$HERMES_PROFILE")
   [ -z "$BACKEND_ARG" ] || shared_args+=(--backend "$BACKEND_ARG")
   # One delivery contract applies to every pair in a batch, exactly like the shared
@@ -3371,6 +3382,30 @@ if [ "$KIND" != secondmate ] && [ "$RELAUNCH" -eq 0 ] && [ -f "$CONFIG/crew-disp
     echo "error: launch flags do not match the clear dispatch selection --harness $selected_harness${selected_model:+ --model $selected_model}${selected_effort:+ --effort $selected_effort} recorded in $DISPATCH_RECORD; pass those flags with no raw launch command, or record this task's override with --dispatch-override <reason>" >&2
     exit 1
   fi
+fi
+
+if [ -n "$DISPATCH_RULE" ]; then
+  case "$DISPATCH_RULE" in default | [1-9] | [1-9][0-9]*) ;; *) echo "error: --rule takes a rule number (1-based) or 'default'" >&2; exit 1 ;; esac
+  if [ "$KIND" = secondmate ] || [ "$RELAUNCH" -eq 1 ] || [ ! -f "$CONFIG/crew-dispatch.json" ]; then
+    echo "error: --rule needs an active config/crew-dispatch.json and a new ship or scout spawn" >&2
+    exit 1
+  fi
+  rule_match=$(jq -r --arg rule "$DISPATCH_RULE" --arg h "$HARNESS" --arg m "${MODEL:-}" --arg e "${EFFORT:-}" '
+    def profiles($v): if ($v | type) == "array" then $v elif ($v | type) == "object" then [$v] else [] end;
+    (if $rule == "default" then profiles(.default) else profiles((.rules // [])[($rule | tonumber) - 1].use) end) as $p
+    | if ($p | length) == 0 then "missing"
+      elif any($p[]; .harness == $h and ((.model // "") == "" or .model == $m) and ((.effort // "") == "" or .effort == $e)) then "match"
+      else "differs" end' "$CONFIG/crew-dispatch.json" 2>/dev/null) || rule_match=missing
+  case "$rule_match" in
+  match) ;;
+  differs)
+    if [ -z "$DISPATCH_OVERRIDE" ]; then
+      echo "error: --harness $HARNESS${MODEL:+ --model $MODEL}${EFFORT:+ --effort $EFFORT} is not a profile of dispatch rule $DISPATCH_RULE in config/crew-dispatch.json; launch one of that rule's profiles, or record the departure with --dispatch-override <reason>" >&2
+      exit 1
+    fi
+    ;;
+  *) echo "error: dispatch rule $DISPATCH_RULE does not exist in config/crew-dispatch.json" >&2; exit 1 ;;
+  esac
 fi
 
 # muse, gemini, devin, commandcode, polytoken, cortex, and kiro are verified as CREWMATE/SCOUT adapters only. A secondmate is
@@ -7450,6 +7485,7 @@ preserve_relaunch_meta() {
   echo "model=${MODEL:-default}"
   echo "effort=${EFFORT:-default}"
   [ -z "$DISPATCH_OVERRIDE" ] || printf 'dispatch_override=%s\n' "$DISPATCH_OVERRIDE"
+  [ -z "$DISPATCH_RULE" ] || printf 'dispatch_rule=%s\n' "$DISPATCH_RULE"
   # The detected OpenCode major, recorded so fm-control sends the exit key this
   # agent's TUI understands. Written only when a version was resolved, so a
   # non-opencode or undetectable task record stays byte-identical.

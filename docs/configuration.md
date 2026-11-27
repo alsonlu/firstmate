@@ -1526,6 +1526,7 @@ Such a spawn also refuses until `bin/fm-dispatch-resolve.sh data/<id>/brief.md` 
 Both paths are under `FM_DATA_OVERRIDE` instead of `data/` when it is set.
 When the record is `clear`, the spawn must match its harness, and its model and effort where the record sets them, with no raw launch command, unless `--dispatch-override <reason>` records a task override in `state/<id>.meta` as `dispatch_override=<reason>`.
 A model or effort the record leaves empty is not bound, so the documented effort fallback still applies.
+`--rule <n|default>` names the matched rule and the spawn refuses a harness, model, and effort outside that rule's profiles unless `--dispatch-override <reason>` is given; the rule is recorded as `dispatch_rule=` in `state/<id>.meta`.
 When the record is `ambiguous`, `escalate`, `error`, or `off`, the explicit flags from the manual intake are enough.
 An `fm-spawn.sh --relaunch` skips this check.
 

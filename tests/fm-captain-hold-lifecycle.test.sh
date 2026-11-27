@@ -4366,6 +4366,38 @@ test_origin_is_never_its_own_inventory_entry() {
   pass "complete refuses the origin as its own captain-call inventory"
 }
 
+# A held captain call is filed under the portfolio project of the nearest
+# tagged task on its origin chain, and keeps a tag it already has.
+test_hold_copies_the_portfolio_tag_along_the_origin_chain() {
+  local home
+  home=$(make_home hold-portfolio)
+  mkdir -p "$home/data/pf-root" "$home/data/pf-mid" "$home/data/pf-keep"
+  printf 'target-metrics\n' > "$home/data/pf-root/portfolio"
+  tasks_in "$home" add pf-root "Root work" --kind scout --repo sample >/dev/null \
+    || fail "could not create the root task"
+  tasks_in "$home" add pf-mid "Middle work" --kind scout --repo sample --body 'Origin: pf-root' >/dev/null \
+    || fail "could not create the middle task"
+
+  run_captain "$home" hold pf-call --title "Decide the revision" --reason "captain must choose" \
+    --origin pf-mid >/dev/null || fail "could not hold the call"
+  assert_equals "target-metrics" "$(head -n 1 "$home/data/pf-call/portfolio" 2>/dev/null)" \
+    "the call did not inherit the tag from its origin's origin"
+
+  printf 'other-project\n' > "$home/data/pf-keep/portfolio"
+  run_captain "$home" hold pf-keep-call --title "Keep call" --reason "captain must choose" \
+    --origin pf-mid >/dev/null || fail "could not hold the second call"
+  printf 'own-tag\n' > "$home/data/pf-keep-call/portfolio"
+  run_captain "$home" hold pf-keep-call --reason "captain must still choose" >/dev/null \
+    || fail "could not re-hold the second call"
+  assert_equals "own-tag" "$(head -n 1 "$home/data/pf-keep-call/portfolio")" \
+    "a re-hold overwrote the call's own tag"
+
+  run_captain "$home" hold pf-none --title "No tag anywhere" --reason "captain must choose" >/dev/null \
+    || fail "could not hold an origin-less call"
+  [ ! -e "$home/data/pf-none/portfolio" ] || fail "an origin-less call invented a tag"
+  pass "hold copies the portfolio tag along the origin chain and keeps an existing one"
+}
+
 # `hold --origin` records which origin a call was held for, and `complete`
 # refuses a task held for a different origin. A hold recorded before that
 # record existed, or without --origin, still verifies and is flagged.
@@ -5122,6 +5154,7 @@ test_interrupted_origin_move_does_not_inherit_the_previous_answer
 test_historical_self_inventory_has_workable_repair
 test_inventory_compares_backend_identities
 test_origin_is_never_its_own_inventory_entry
+test_hold_copies_the_portfolio_tag_along_the_origin_chain
 test_complete_refuses_an_entry_held_for_another_origin
 test_uninventoried_report_decision_refuses_completion
 test_hold_decodes_a_bare_scalar_body_without_the_nonref_default
