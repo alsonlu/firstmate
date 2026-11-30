@@ -149,6 +149,10 @@ matrix_case E14 allow '$FM_HOME/bin/fm-teardown.sh &'
 matrix_case E15 allow '$FM_HOME/bin/fm-watch-arm.sh'
 matrix_case E16 allow '~/firstmate/bin/fm-watch-checkpoint.sh --seconds 180'
 matrix_case E17 allow 'for f in 1; do echo fm-watch; done'
+matrix_case D01 deny 'bin/fm-wake-drain.sh 2>&1 | grep -v "^OPEN DECISIONS"'
+matrix_case D02 deny "$ROOT/bin/fm-wake-drain.sh |& head -40"
+matrix_case D03 allow 'bin/fm-wake-drain.sh 2>&1'
+matrix_case D04 allow 'bin/fm-wake-drain.sh --ack-through 5 --recovery-generation g 2>&1 | tail -2'
 
 MATRIX_TMP=$(mktemp -d "${TMPDIR:-/tmp}/fm-arm-policy-matrix.XXXXXX")
 FM_TEST_CLEANUP_DIRS+=("$MATRIX_TMP")
@@ -192,7 +196,7 @@ run_matrix_entry() {
   fi
 
   [ "$rc" -eq 2 ] || fail "$id via $entry must deny, got exit $rc"
-  jq -e '.hookSpecificOutput.permissionDecision == "deny" and (.systemMessage | test("\\[(watcher-(background|pipeline|redirection|bundled|nested|direct)|broad-watcher-kill|unclassifiable-protected-command)\\]"))' "$err_file" >/dev/null 2>&1 \
+  jq -e '.hookSpecificOutput.permissionDecision == "deny" and (.systemMessage | test("\\[(watcher-(background|pipeline|redirection|bundled|nested|direct)|broad-watcher-kill|unclassifiable-protected-command|drain-filter)\\]"))' "$err_file" >/dev/null 2>&1 \
     || fail "$id via $entry deny must carry a stable reason code on stderr: $(cat "$err_file")"
   if [ "$entry" = claude ]; then
     [ ! -s "$out_file" ] || fail "$id via claude deny must leave stdout empty: $(cat "$out_file")"
@@ -246,6 +250,11 @@ test_direct_policy_contract() {
   heredoc_watcher=$'bin/fm-watch-arm.sh <<\'EOF\'\ndata only\nEOF'
   assert_policy direct-heredoc-data allow "$heredoc_data"
   assert_policy direct-heredoc-watcher $'deny\twatcher-redirection' "$heredoc_watcher"
+  assert_policy direct-drain-filter $'deny\tdrain-filter' 'bin/fm-wake-drain.sh | grep -v OPEN'
+  assert_policy direct-drain-expanded-filter $'deny\tdrain-filter' '$FM_HOME/bin/fm-wake-drain.sh 2>&1 | cut -c1-80'
+  assert_policy direct-drain-alone allow 'bin/fm-wake-drain.sh 2>&1'
+  assert_policy direct-drain-ack-pipe allow 'bin/fm-wake-drain.sh --ack-through 7 --recovery-generation g | cat'
+  assert_policy direct-drain-data allow "echo 'bin/fm-wake-drain.sh | grep x'"
 }
 
 # --- CLI parsing -------------------------------------------------------------

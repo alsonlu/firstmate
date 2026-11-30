@@ -19,6 +19,7 @@
 #   fm-procevent.sh extension-bind <bind|receive-transfer-bind> <binding-arguments...>
 #   fm-procevent.sh extension-process-event <process-event-arguments...>
 #   fm-procevent.sh list
+#   fm-procevent.sh task-listening <task-id>
 #
 # register   Record a built-in source: its adapter, its canonical id, and the
 #            exact argv to execute. argv is stored one argument per line and
@@ -130,6 +131,11 @@
 #            Serialize tracked binding publication against extension resolution,
 #            registration publication, and retirement in this home.
 # list       Show registered sources, owners, and pending captured results.
+# task-listening
+#            Exit 0 when <task-id> owns a task-owned source whose listener holds
+#            a live claim and has no captured round waiting, the state `list`
+#            prints as task:<task-id>/listening; 1 otherwise. Read-only and
+#            non-blocking: a source whose lock is busy does not count.
 #
 # Terminal knowledge is adapter-owned. This runner never inspects a result and
 # never names an adapter-specific status: built-ins keep the existing
@@ -2486,6 +2492,24 @@ cmd_list() {
   done
 }
 
+cmd_task_listening() {
+  local task=${1-} rec id live
+  [ "$#" -eq 1 ] && [ -n "$task" ] || usage
+  for rec in "$REG"/*.source; do
+    [ -f "$rec" ] && [ ! -L "$rec" ] || continue
+    id=${rec##*/}; id=${id%.source}
+    [ "$(source_kind "$id" 2>/dev/null || true)" = task-owned ] || continue
+    [ "$(source_owner_task "$id" 2>/dev/null || true)" = "$task" ] || continue
+    [ -z "$(source_pending "$id" | head -1)" ] || continue
+    fm_procevent_source_lock_try_acquire "$id" || continue
+    live=1
+    fm_procevent_claim_state_locked "$id" && live=0
+    fm_procevent_source_lock_release "$id"
+    [ "$live" -ne 0 ] || return 0
+  done
+  return 1
+}
+
 cmd_binding_retirement_preflight() {
   local digest=${1-} rec id owner_state result
   if [ "$#" -ne 1 ] || ! fm_procevent_digest_valid "$digest"; then
@@ -2601,6 +2625,7 @@ case "${1-}" in
   extension-bind) shift; cmd_extension_bind "$@" ;;
   extension-process-event) shift; cmd_extension_process_event "$@" ;;
   list)               shift; cmd_list "$@" ;;
+  task-listening)     shift; cmd_task_listening "$@" ;;
   ''|-h|--help|help) usage ;;
   *) die "unknown command: $1" ;;
 esac

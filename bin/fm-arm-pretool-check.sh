@@ -139,6 +139,8 @@ fi
 # fm-watch byte sequence AFTER the classifier's byte normalization, so a command
 # that cannot contain fm-watch even after that normalization can never be a
 # deniable watcher command and is fast-allowed without the Node policy owner.
+# The fm-wake-drain byte sequence delegates the same way for the drain-filter
+# rule.
 # We mirror the classifier's cheapest byte transforms here (drop line-
 # continuation and escape backslashes, quotes, and newlines) so obfuscated
 # protected paths such as fm-watc\<newline>h-arm.sh or fm-"watch"-arm.sh still
@@ -167,7 +169,7 @@ case "$CMD" in
   *"\$'"*|*'$"'*) ;;
   *)
     case "$PREFILTER" in
-      *fm-watch*) ;;
+      *fm-watch*|*fm-wake-drain*) ;;
       *) exit 0 ;;
     esac
     ;;

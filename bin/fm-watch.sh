@@ -32,7 +32,14 @@
 #                          human the wait is on. Only when neither absorb class
 #                          applies does the log's latest recognized status event decide:
 #                          terminal (captain-relevant) or non-terminal (no verb),
-#                          both surfaced at once. A provably-working stale past the
+#                          both surfaced at once. A repeat sighting of a worker's
+#                          own open needs-decision line or a backlog captain hold
+#                          re-surfaces at most once per PAUSE_RESURFACE_SECS, and
+#                          a task whose board review still has a live listener
+#                          (fm-procevent.sh task-listening) is absorbed. Stale
+#                          alarms found in one pane sweep share one cycle close,
+#                          and the drain presents every queued row.
+#                          A provably-working stale past the
 #                          wedge threshold also surfaces, with an "escalation N"
 #                          count in the reason; at FM_WEDGE_DEMAND_INSPECT_COUNT
 #                          consecutive escalations on the SAME pane, the reason
@@ -1558,13 +1565,11 @@ _wedge_cap_rollback() {
 # <min-age> replaces the cadence as the absorb-age gate for one call (0 lets a
 # declared `until` time that has just passed re-surface at once), while the
 # throttle keeps the cadence between repeats.
+# Returns 1 when the wake was queued and its cycle close deferred to the end of
+# the stale sweep (stale_sweep_wake), so the caller logs no absorb.
 resurface_absorbed() {  # <window> <throttle-marker> <age> <reason> [scope] [min-age] [status-file] [blocked-line] [overdue-marker]
   local win=$1 throttle=$2 age=$3 reason=$4 scope=${5-} min_age=${6:-$PAUSE_RESURFACE_SECS} statusf=${7-} blocked_line=${8-} overdue_marker=${9-} snapshot=${10-} append_rc task
-  if [ -z "$scope" ] || [ ! -e "$throttle" ] \
-    || [ "$(cat "$throttle" 2>/dev/null || true)" = "$scope" ]; then
-    [ "$age" -ge "$min_age" ] || return 0
-    [ "$(age_of "$throttle")" -ge "$PAUSE_RESURFACE_SECS" ] || return 0   # 999999 when no prior re-surface
-  fi
+  resurface_due "$throttle" "$age" "$scope" "$min_age" || return 0
   if [ -n "$blocked_line" ]; then
     task=${overdue_marker##*/}; task=${task#.paused-overdue-}
     ! status_open_decisions "$statusf" | grep -Fq "paused-overdue-$task" || return 0
@@ -1576,7 +1581,34 @@ resurface_absorbed() {  # <window> <throttle-marker> <age> <reason> [scope] [min
   fi
   fm_wake_append stale "$win" "$reason" || exit 1
   if [ -n "$scope" ]; then printf '%s' "$scope" > "$throttle"; else date +%s > "$throttle"; fi
-  wake "$reason"
+  stale_sweep_wake "$reason"
+  return 1
+}
+
+# The gate resurface_absorbed applies: 0 when <age> has held past <min-age> and
+# the throttle is past PAUSE_RESURFACE_SECS, or <scope> is a new declaration.
+resurface_due() {  # <throttle-marker> <age> [scope] [min-age]
+  local throttle=$1 age=$2 scope=${3-} min_age=${4:-$PAUSE_RESURFACE_SECS}
+  if [ -z "$scope" ] || [ ! -e "$throttle" ] \
+    || [ "$(cat "$throttle" 2>/dev/null || true)" = "$scope" ]; then
+    [ "$age" -ge "$min_age" ] || return 1
+    [ "$(age_of "$throttle")" -ge "$PAUSE_RESURFACE_SECS" ] || return 1   # 999999 when no prior re-surface
+  fi
+  return 0
+}
+
+# One supervision turn per stale sweep. Inside the sweep an alarm's row is
+# queued at once, but the cycle closes only after every window is swept, so N
+# idle windows cost one close rather than N back-to-back turns; the drain
+# presents every queued row. Outside the sweep it is plain wake.
+STALE_SWEEP_BATCHING=0
+STALE_SWEEP_WAKE=
+stale_sweep_wake() {  # <reason>
+  if [ "$STALE_SWEEP_BATCHING" = 1 ]; then
+    [ -n "$STALE_SWEEP_WAKE" ] || STALE_SWEEP_WAKE=$1
+    return 0
+  fi
+  wake "$1"
 }
 
 # Defer ONE wedge escalation for a pane that went quiet while its own task
@@ -1601,7 +1633,8 @@ wedge_defer_writing() {  # <window> <since-file> <triage-label> <idle-age>
   wage=$(age_of "$wsf")
   date +%s > "$since_file"
   resurface_absorbed "$win" "$STATE/.writing-resurfaced-$key" "$wage" \
-    "stale: $win (idle ${age}s, writing its worktree for ${wage}s, rechecked on a long cadence not a wedge; confirm the writes are real progress)"
+    "stale: $win (idle ${age}s, writing its worktree for ${wage}s, rechecked on a long cadence not a wedge; confirm the writes are real progress)" \
+    || return 0
   triage_log "absorbed $label (worktree written since the idle window opened, idle ${age}s): $win"
 }
 
@@ -1854,7 +1887,7 @@ EOF
   date +%s > "$since_file"
   resurface_absorbed "$win" "$STATE/.waiting-resurfaced-$key" "$wage" \
     "stale: $win (idle ${age}s${waited} - $kind, $subject, rechecked on a long cadence not a wedge; $action)" \
-    '' "$min_age"
+    '' "$min_age" || return 0
   triage_log "absorbed $label ($kind explains the quiet, idle ${age}s): $win"
   return 0
 }
@@ -1895,7 +1928,8 @@ wedge_defer_validating() {  # <window> <since-file> <triage-label> <idle-age> <t
   vage=$(age_of "$vsf")
   date +%s > "$since_file"
   resurface_absorbed "$win" "$STATE/.validating-resurfaced-$key" "$vage" \
-    "stale: $win (idle ${age}s, no-mistakes run $run validating ($step) for ${vage}s, rechecked on a long cadence not a wedge; confirm the run is still progressing)"
+    "stale: $win (idle ${age}s, no-mistakes run $run validating ($step) for ${vage}s, rechecked on a long cadence not a wedge; confirm the run is still progressing)" \
+    || return 0
   triage_log "absorbed $label (no-mistakes run $run validating ($step), idle ${age}s): $win"
 }
 
@@ -2613,10 +2647,22 @@ handle_paused_stale() {  # <window> <task> <hash>
     triage_log "absorbed stale (${detail}, unchanged declaration rechecked without a wake, age ${age}s): $win"
     return 0
   fi
+  # The long recheck of an open-ended wait asks whether it still stands; a live
+  # board listener answers that, so the recheck is recorded without a wake.
+  # Overdue and due-time rechecks keep their wake.
+  if [ "$min_age" = "$PAUSE_RESURFACE_SECS" ] \
+    && resurface_due "$STATE/.paused-resurfaced-$key" "$age" "$declaration" "$min_age" \
+    && task_board_listening "$win" "$task"; then
+    printf '%s' "$declaration" > "$STATE/.paused-resurfaced-$key"
+    triage_log "absorbed stale (${detail}, its board review is still listening, age ${age}s): $win"
+    return 0
+  fi
   if [ "$detail" = "paused, wait overdue" ]; then
-    resurface_absorbed "$win" "$STATE/.paused-resurfaced-$key" "$age" "stale: $win ($reason)" "$declaration" "$min_age" "$statusf" "blocked [key=paused-overdue-$task]: paused ${pause_age}s, wait overdue - decide or release" "$STATE/.paused-overdue-$task" "$snapshot"
+    resurface_absorbed "$win" "$STATE/.paused-resurfaced-$key" "$age" "stale: $win ($reason)" "$declaration" "$min_age" "$statusf" "blocked [key=paused-overdue-$task]: paused ${pause_age}s, wait overdue - decide or release" "$STATE/.paused-overdue-$task" "$snapshot" \
+      || return 0
   else
-    resurface_absorbed "$win" "$STATE/.paused-resurfaced-$key" "$age" "stale: $win ($reason)" "$declaration" "$min_age"
+    resurface_absorbed "$win" "$STATE/.paused-resurfaced-$key" "$age" "stale: $win ($reason)" "$declaration" "$min_age" \
+      || return 0
   fi
   triage_log "absorbed stale ($detail, age ${age}s): $win"
 }
@@ -3107,6 +3153,37 @@ captain_call_stale_bound() {  # <window-key> <task>
   stale_wait_throttled "$key" "$STALE_WAIT_DECLARATION"
 }
 
+# The same bound for a worker's own open `needs-decision:` line, the newest
+# event in its log (status_worker_wait_verb). Its append already woke firstmate
+# and every drain lists it under OPEN DECISIONS, so after the first stale alarm a
+# churning idle pane has nothing to add until the cadence elapses. A `blocked:`
+# line is an obstacle needing action, not a question, and keeps alarming.
+open_decision_stale_bound() {  # <window-key> <task>
+  STALE_WAIT_DECLARATION=
+  [ "$(status_worker_wait_verb "$STATE/$2.status" 2>/dev/null)" = needs-decision ] || return 1
+  STALE_WAIT_DECLARATION="decision:$(fm_wake_signal_sig "$STATE/$2.status" || true)"
+  stale_wait_throttled "$1" "$STALE_WAIT_DECLARATION"
+}
+
+# 0 when <task> waits on a board review that is still being listened to: it
+# owns a task-owned process-event source with a live listener and no captured
+# round waiting (bin/fm-procevent.sh task-listening), and its agent is alive.
+# That listener reports the captain's next move, so a stale alarm or long
+# recheck has nothing to add. A dead or missing source, an open round, or a gone
+# agent keeps alarming. The cheap registry read runs before any subprocess.
+task_board_listening() {  # <window> <task>
+  local win=$1 task=$2 rec
+  [ -n "$task" ] || return 1
+  for rec in "$STATE"/procevent/*.source; do
+    [ -f "$rec" ] && grep -qxF "owner_task=$task" "$rec" 2>/dev/null && break
+    rec=
+  done
+  [ -n "$rec" ] || return 1
+  FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-procevent.sh" task-listening "$task" >/dev/null 2>&1 || return 1
+  [ "$(window_kind "$win")" = secondmate ] \
+    || [ "$(fm_backend_agent_alive "$(window_backend "$win")" "$win" 2>/dev/null || true)" = alive ]
+}
+
 # Surface a stale pane no classifier could resolve, so firstmate inspects it: it
 # may have finished through an interactive menu that wrote no status, be waiting on
 # a decision, or be wedged. pause_state_class deliberately answers `none` for a
@@ -3168,6 +3245,9 @@ surface_nonterminal_stale() {  # <window> <hash> [dialog-name]
   elif [ -n "$STALE_WAIT_DECLARATION" ]; then
     bounded=0
   fi
+  if [ "$throttled" -ne 0 ] && task_board_listening "$win" "$task"; then
+    throttled=0
+  fi
   if [ "$throttled" -ne 0 ]; then
     reason=$(stale_reason_naming_dialog "stale: $win" "$dialog")
     fm_wake_append stale "$win" "$reason" || exit 1
@@ -3193,10 +3273,10 @@ surface_nonterminal_stale() {  # <window> <hash> [dialog-name]
     clear_pause_state "$key"
   fi
   if [ "$throttled" -eq 0 ]; then
-    triage_log "absorbed non-terminal stale (declared wait or open captain call already re-surfaced this window): $win"
+    triage_log "absorbed non-terminal stale (declared wait or open captain call already re-surfaced this window, or its board review is still listening): $win"
     return 0
   fi
-  wake "$reason"
+  stale_sweep_wake "$reason"
 }
 
 # Bound repeat first-sight alarms only when the semantic busy reader cannot
@@ -4605,6 +4685,8 @@ EOF
   # stale hash is surfaced, absorbed, or timed toward escalation once (.stale-*
   # remembers the hash already classified, or the declaration a busy pane's
   # crossed turn bound already handed to the away-mode daemon).
+  STALE_SWEEP_BATCHING=1
+  STALE_SWEEP_WAKE=
   while IFS= read -r w; do
     kind=$(window_kind "$w")
     task=$(window_to_task "$w" "$STATE")
@@ -4696,19 +4778,23 @@ EOF
               date +%s > "$ssf"
               clear_write_tracking "$key"
               triage_log "absorbed stale (provably working, overriding a stale captain-relevant status): $w"
-            elif captain_call_stale_bound "$key" "$task"; then
+            elif captain_call_stale_bound "$key" "$task" \
+              || { [ -z "$STALE_WAIT_DECLARATION" ] && open_decision_stale_bound "$key" "$task"; } \
+              || task_board_listening "$w" "$task"; then
               # The line is captain-relevant and stays so, but the backlog says
-              # the captain already holds this work: further NEW pane hashes with
+              # the captain already holds this work, or the worker's own open
+              # decision already alarmed: further NEW pane hashes with
               # the same status-log state have nothing to add while they are
               # deciding. Only that new-hash repetition is bounded - the first
               # sight already alarmed, a new hash inside the window is absorbed,
               # and a new hash after it alarms again. A stable hash stays as inert
-              # here as it already was after a first terminal alarm.
+              # here as it already was after a first terminal alarm. A live
+              # board listener absorbs every sighting while it listens.
               printf '%s' "$h" > "$sf"
               # Pre-cap shape kept the count here (keep-count contract).
               wedge_episode_end "$key" 0 1
               clear_write_tracking "$key"
-              triage_log "absorbed stale (open captain call already surfaced for this status): $w"
+              triage_log "absorbed stale (open captain call or decision already surfaced for this status, or its board review is still listening): $w"
             else
               stale_reason=$(stale_reason_naming_dialog "stale: $w" "$dialog")
               fm_wake_append stale "$w" "$stale_reason" || exit 1
@@ -4724,7 +4810,7 @@ EOF
                 *) stale_end=''; stale_ident='' ;;
               esac
               mark_surfaced "$stale_status" "$stale_end" "$stale_ident"
-              wake "$stale_reason"
+              stale_sweep_wake "$stale_reason"
             fi
           elif [ -e "$ssf" ] \
             || { [ "$FM_WEDGE_MAX_ESCALATIONS" -gt 0 ] && [ -e "$STATE/.wedge-permanent-$key" ]; }; then
@@ -4856,6 +4942,8 @@ EOF
       fi
     fi
   done < <(recorded_windows)
+  STALE_SWEEP_BATCHING=0
+  [ -z "$STALE_SWEEP_WAKE" ] || wake "$STALE_SWEEP_WAKE"
 
   # Collect a completed hygiene scan before launching another one. The report
   # child keeps endpoint/backlog reads out of the polling path. Only a home

@@ -928,6 +928,11 @@ assert_contains "$(cat "$MULTI_ROOT/firstmate-arm.err")" "owned by task worker-1
 list_out=$(FM_HOME="$HMULTI" "$ROOT/bin/fm-procevent.sh" list)
 assert_contains "$list_out" "task:worker-1/listening" \
   "arm did not leave the worker-owned board with a live listener"
+FM_HOME="$HMULTI" "$ROOT/bin/fm-procevent.sh" task-listening worker-1 \
+  || fail "task-listening did not report the owner's live listener"
+if FM_HOME="$HMULTI" "$ROOT/bin/fm-procevent.sh" task-listening worker-2; then
+  fail "task-listening reported a listener for a task that owns no board"
+fi
 PATH="$MULTI_BIN:$PATH" LAVISH_AXI_HOST=recovery.example LAVISH_AXI_PORT=34387 FM_HOME="$HMULTI" \
   pe "$HMULTI" start "$multi_id" > "$MULTI_ROOT/run1" 2>&1 &
 MULTI_RUN=$!
@@ -936,6 +941,9 @@ touch "$MULTI_ROOT/trigger1"
 for _ in $(seq 1 100); do [ -f "$HMULTI/state/worker-1.inbox/001.msg" ] && break; sleep 0.02; done
 [ -f "$HMULTI/state/worker-1.inbox/001.msg" ] \
   || fail "worker-owned feedback did not reach the worker inbox"
+if FM_HOME="$HMULTI" "$ROOT/bin/fm-procevent.sh" task-listening worker-1; then
+  fail "task-listening still reported listening while a captured round waits for its owner"
+fi
 [ -z "$(wake_payloads "$HMULTI")" ] \
   || fail "worker-owned feedback woke firstmate: $(wake_payloads "$HMULTI")"
 

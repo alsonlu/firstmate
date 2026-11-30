@@ -414,7 +414,7 @@ parked_watch_round() {  # <state> <fakebin> <out> <capture> <window> <exit|absor
     FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" >> "$out" &
   pid=$!
   if [ "$mode" = exit ]; then
-    wait_for_exit "$pid" 100 || { reap "$pid"; return 1; }
+    wait_for_exit "$pid" "${PARKED_EXIT_TICKS:-100}" || { reap "$pid"; return 1; }
     return 0
   fi
   while [ "$cycles" -lt 4 ]; do
@@ -2033,6 +2033,186 @@ test_superseded_wait_check_skips_away_mode() {
   pass "with the away-mode flag present an armed busy paused worker at a human gate behaves exactly as with the flag absent: no superseded wake and no crew-state read"
 }
 
+# --- a worker's own open needs-decision line: pane churn must not re-alarm ---
+# A `needs-decision:` line is captain-relevant, so its stale alarm used to fire on
+# every new pane hash while the question stood, even though its own status append
+# had already woken firstmate and every drain lists it under OPEN DECISIONS. The
+# bound mirrors the captain-hold one: the first sight alarms, a new hash inside
+# PAUSE_RESURFACE_SECS is absorbed, and the window's end alarms once more. The
+# blocker direction is pinned by test_stale_churn_without_a_captain_call_still_alarms.
+stale_wakes_for() {  # <state> <window>
+  awk -F '\t' -v w="$2" '$3 == "stale" && $4 == w { n++ } END { print n + 0 }' \
+    "$1/.wake-queue" 2>/dev/null || echo 0
+}
+
+test_open_needs_decision_bounds_stale_churn() {
+  local PARKED_EXIT_TICKS=400
+  local dir state fakebin out capture_file statusf window key throttle round wakes
+  dir=$(make_case open-decision-churn); state="$dir/state"; fakebin="$dir/fakebin"
+  out="$dir/watch.out"; capture_file="$dir/pane.txt"; statusf="$state/parked.status"
+  window="test:fm-parked"
+  printf 'window=%s\nkind=scout\nharness=grok\nbackend=tmux\n' "$window" > "$state/parked.meta"
+  printf 'needs-decision [key=route]: pick a route on the board\n' > "$statusf"
+  printf '%s' "$(seen_sig "$statusf")" > "$state/.seen-parked_status"
+  key=$(watch_window_key "$window")
+  throttle="$state/.paused-resurfaced-$key"
+
+  printf 'board open, elapsed 1s' > "$capture_file"
+  printf '%s' "$(hash_text 'board open, elapsed 1s')" > "$state/.hash-$key"
+  printf '1\n' > "$state/.count-$key"
+  parked_watch_round "$state" "$fakebin" "$out" "$capture_file" "$window" exit \
+    || fail "first sight of an open decision did not surface"
+  [ "$(stale_wakes_for "$state" "$window")" -eq 1 ] || fail "first sight produced the wrong number of wakes"
+  ack_stopped_cycle "$state" || fail "could not acknowledge the first surface"
+  [ -e "$throttle" ] || fail "the first surface recorded no re-surface throttle"
+
+  round=2
+  while [ "$round" -le 3 ]; do
+    printf 'board open, elapsed %ss' "$round" > "$capture_file"
+    parked_watch_round "$state" "$fakebin" "$out" "$capture_file" "$window" absorb \
+      || fail "pane churn round $round re-alarmed an open decision: $(cat "$state/.wake-queue" 2>/dev/null)"
+    wakes=$(stale_wakes_for "$state" "$window")
+    [ "$wakes" -eq 0 ] || fail "pane churn round $round queued $wakes wakes inside the re-surface window"
+    round=$((round + 1))
+  done
+
+  set_mtime "$(( $(date +%s) - 2000 ))" "$throttle"
+  printf 'board open, elapsed 9s' > "$capture_file"
+  parked_watch_round "$state" "$fakebin" "$out" "$capture_file" "$window" exit \
+    || fail "an open decision did not re-surface once its re-surface window elapsed"
+  [ "$(stale_wakes_for "$state" "$window")" -eq 1 ] || fail "the elapsed window produced the wrong number of wakes"
+  pass "an open needs-decision surfaces once, absorbs pane churn, then re-surfaces when the window elapses"
+}
+
+# --- a worker parked on a board review that is still listening ---------------
+# A scout waiting on the captain's Lavish board owns a task-owned process-event
+# source, whose listener already reports the captain's next move. Both the
+# first-sight alarm on a new pane hash and the long recheck of the declared wait
+# therefore asked firstmate a question the listener answers. Pinned in both
+# directions: a live listener absorbs both, and once the source is gone the same
+# window alarms again.
+BOARD_BLOCKER=
+board_listen() {  # <dir> <task> -> source id on stdout
+  local dir=$1 task=$2 id=lavish-boardtest0001 i=0
+  if [ -z "$BOARD_BLOCKER" ]; then
+    BOARD_BLOCKER="$TMP_ROOT/board-blocker.sh"
+    cat > "$BOARD_BLOCKER" <<'SH'
+#!/usr/bin/env bash
+while [ ! -e "$1" ] && [ "$SECONDS" -lt 900 ]; do sleep 0.2; done
+SH
+    chmod +x "$BOARD_BLOCKER"
+  fi
+  mkdir -p "$dir/claims"
+  fm_test_track_procevent_home "$dir" "$dir/claims"
+  # The suite points FM_ROOT_OVERRIDE at a scratch root; the adapter lives in ROOT.
+  FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$dir" FM_STATE_OVERRIDE="$dir/state" FM_PROCEVENT_CLAIM_ROOT="$dir/claims" \
+    "$ROOT/bin/fm-procevent.sh" register-task lavish "$id" "$task" -- "$BOARD_BLOCKER" "$dir/never" \
+    >/dev/null 2>&1 || return 1
+  FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$dir" FM_STATE_OVERRIDE="$dir/state" FM_PROCEVENT_CLAIM_ROOT="$dir/claims" \
+    "$ROOT/bin/fm-procevent.sh" ensure-listening "$id" >/dev/null 2>&1 || true
+  while [ "$i" -lt 300 ]; do
+    FM_HOME="$dir" FM_STATE_OVERRIDE="$dir/state" FM_PROCEVENT_CLAIM_ROOT="$dir/claims" \
+      "$ROOT/bin/fm-procevent.sh" task-listening "$task" && { printf '%s\n' "$id"; return 0; }
+    sleep 0.1; i=$((i + 1))
+  done
+  return 1
+}
+
+board_retire() {  # <dir> <source-id>
+  FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$1" FM_STATE_OVERRIDE="$1/state" FM_PROCEVENT_CLAIM_ROOT="$1/claims" \
+    "$ROOT/bin/fm-procevent.sh" retire "$2" >/dev/null 2>"$1/retire.err" || { cat "$1/retire.err" >&2; return 1; }
+}
+
+test_live_board_listener_absorbs_stale_and_recheck() {
+  local PARKED_EXIT_TICKS=400
+  local dir state fakebin out capture_file statusf window key throttle id h
+  dir=$(make_case board-listener); state="$dir/state"; fakebin="$dir/fakebin"
+  out="$dir/watch.out"; capture_file="$dir/pane.txt"; statusf="$state/parked.status"
+  window="test:fm-parked"
+  printf 'window=%s\nkind=scout\nharness=grok\nbackend=tmux\nworktree=%s/wt\nproject=fmtest\n' \
+    "$window" "$dir" > "$state/parked.meta"
+  printf 'paused: waiting on the captain to review the board\n' > "$statusf"
+  printf '%s' "$(seen_sig "$statusf")" > "$state/.seen-parked_status"
+  key=$(watch_window_key "$window")
+  throttle="$state/.paused-resurfaced-$key"
+  id=$(board_listen "$dir" parked) || fail "could not arm a listening task-owned board"
+  FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_PROCEVENT_CLAIM_ROOT="$dir/claims" \
+    "$ROOT/bin/fm-procevent.sh" task-listening other-task \
+    && fail "task-listening answered yes for a task that owns no board"
+  export FM_PROCEVENT_CLAIM_ROOT="$dir/claims"
+
+  # First sight and pane churn while the listener is live: no alarm at all.
+  printf 'board open, elapsed 1s' > "$capture_file"
+  printf '%s' "$(hash_text 'board open, elapsed 1s')" > "$state/.hash-$key"
+  printf '1\n' > "$state/.count-$key"
+  parked_watch_round "$state" "$fakebin" "$out" "$capture_file" "$window" absorb \
+    || fail "a worker parked on a listening board alarmed on first sight"
+  printf 'board open, elapsed 2s' > "$capture_file"
+  parked_watch_round "$state" "$fakebin" "$out" "$capture_file" "$window" absorb \
+    || fail "a worker parked on a listening board alarmed on pane churn"
+  [ "$(stale_wakes_for "$state" "$window")" -eq 0 ] || fail "a listening board still queued a stale wake"
+
+  # The long recheck of the same wait, due by age, on a stable pane.
+  set_mtime "$(( $(date +%s) - 2000 ))" "$statusf"
+  printf '%s' "$(seen_sig "$statusf")" > "$state/.seen-parked_status"
+  rm -f "$throttle"
+  parked_watch_round "$state" "$fakebin" "$out" "$capture_file" "$window" absorb \
+    || fail "a due recheck alarmed while the board was still listening: $(cat "$state/.wake-queue" 2>/dev/null) $(tail -5 "$state/.watch-triage.log" 2>/dev/null)"
+  [ "$(stale_wakes_for "$state" "$window")" -eq 0 ] || fail "a due recheck queued a wake while the board was listening"
+  [ -e "$throttle" ] || fail "an absorbed recheck recorded no cadence, so it would re-run every poll"
+
+  # Without the source the due recheck alarms again.
+  board_retire "$dir" "$id" || fail "could not retire the board source"
+  set_mtime "$(( $(date +%s) - 2000 ))" "$throttle"
+  parked_watch_round "$state" "$fakebin" "$out" "$capture_file" "$window" exit \
+    || fail "a due recheck stayed silent after the board stopped listening"
+  [ "$(stale_wakes_for "$state" "$window")" -eq 1 ] || fail "the recheck without a board produced the wrong number of wakes"
+  ack_stopped_cycle "$state" || fail "could not acknowledge the recheck"
+
+  # And a new pane hash alarms on first sight once nothing is listening.
+  printf '%s\n' 'paused: waiting on the captain to review the board again' >> "$statusf"
+  printf '%s' "$(seen_sig "$statusf")" > "$state/.seen-parked_status"
+  h='board reopened, elapsed 1s'
+  printf '%s' "$h" > "$capture_file"
+  parked_watch_round "$state" "$fakebin" "$out" "$capture_file" "$window" exit \
+    || fail "a new pane hash stayed silent with no board listening"
+  [ "$(stale_wakes_for "$state" "$window")" -eq 1 ] || fail "first sight without a board produced the wrong number of wakes"
+  unset FM_PROCEVENT_CLAIM_ROOT
+  pass "a live board listener absorbs both the first-sight alarm and the long recheck, and its absence alarms again"
+}
+
+# --- one cycle close per stale sweep -----------------------------------------
+# A watcher cycle used to close on the first stale alarm of its sweep, so N idle
+# windows reached after a re-arm cost N supervision turns back to back. Every
+# alarm's row is queued during the sweep and the cycle closes once at its end.
+test_idle_windows_share_one_cycle_close() {
+  local dir state fakebin out capture_file i window key names='' lines rows
+  dir=$(make_case sweep-batch); state="$dir/state"; fakebin="$dir/fakebin"
+  out="$dir/watch.out"; capture_file="$dir/pane.txt"
+  printf 'idle prompt' > "$capture_file"
+  for i in 1 2 3 4 5; do
+    window="test:fm-idle$i"
+    names="$names${names:+$'\n'}fm-idle$i"
+    printf 'window=%s\nkind=ship\nharness=grok\nbackend=tmux\n' "$window" > "$state/idle$i.meta"
+    printf 'done: finished slice %s\n' "$i" > "$state/idle$i.status"
+    printf '%s' "$(seen_sig "$state/idle$i.status")" > "$state/.seen-idle${i}_status"
+    key=$(watch_window_key "$window")
+    printf '%s' "$(hash_text 'idle prompt')" > "$state/.hash-$key"
+    printf '1\n' > "$state/.count-$key"
+  done
+  PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOWS="$names" FM_FAKE_TMUX_CAPTURE="$capture_file" \
+    FM_FAKE_TMUX_CURRENT_COMMAND=zsh FM_FAKE_CREW_STATE='state: stopped · source: pane · bare shell' \
+    FM_WATCH_HANDLING_SUCCESSOR=1 FM_STATE_OVERRIDE="$state" FM_CREW_STATE_BIN="$fakebin/fm-crew-state.sh" \
+    FM_PAUSE_RESURFACE_SECS=999 FM_POLL=1 FM_SIGNAL_GRACE=1 \
+    FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" > "$out" &
+  wait_for_exit "$!" 600 || fail "the watcher did not close a cycle for five idle windows"
+  rows=$(awk -F '\t' '$3 == "stale" { n++ } END { print n + 0 }' "$state/.wake-queue" 2>/dev/null || echo 0)
+  [ "$rows" -eq 5 ] || fail "one sweep queued $rows stale rows instead of all five: $(cat "$state/.wake-queue" 2>/dev/null)"
+  lines=$(grep -c . "$out" || true)
+  [ "$lines" -eq 1 ] || fail "one sweep printed $lines wake reasons instead of one: $(cat "$out")"
+  pass "five idle windows found in one sweep queue five rows and close one cycle"
+}
+
 if [ -n "${FM_TEST_ONLY:-}" ]; then
   "$FM_TEST_ONLY"
   exit 0
@@ -2054,6 +2234,9 @@ fm_test_run \
   test_stale_churn_without_a_captain_call_still_alarms \
   test_failed_wake_append_does_not_arm_the_captain_hold_throttle \
   test_reheld_captain_call_starts_its_own_resurface_window \
+  test_open_needs_decision_bounds_stale_churn \
+  test_live_board_listener_absorbs_stale_and_recheck \
+  test_idle_windows_share_one_cycle_close \
   test_secondmate_paused_resurfaces_in_normal_mode \
   test_secondmate_captain_held_resurfaces_in_normal_mode \
   test_secondmate_nonpaused_stale_remains_suppressed \

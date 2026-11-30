@@ -225,8 +225,13 @@ presented_max_row() { # <rows-file>
   fi
 }
 
+FULL_DECISIONS=false
 case "${1:-}" in
   '') ;;
+  --full-decisions)
+    [ "$#" -eq 1 ] || { echo "wake drain: unexpected arguments after --full-decisions" >&2; exit 2; }
+    FULL_DECISIONS=true
+    ;;
   --ack-through)
     ACK_THROUGH=${2:-}
     case "$ACK_THROUGH" in ''|*[!0-9]*) echo "wake drain: invalid acknowledgement sequence" >&2; exit 2 ;; esac
@@ -236,7 +241,7 @@ case "${1:-}" in
     case "$ACK_GENERATION" in ''|*[!A-Za-z0-9._-]*) echo "wake drain: invalid recovery generation" >&2; exit 2 ;; esac
     [ "$#" -eq 4 ] || { echo "wake drain: unexpected acknowledgement arguments" >&2; exit 2; }
     ;;
-  *) echo "usage: fm-wake-drain.sh [--ack-through SEQUENCE --recovery-generation GENERATION]" >&2; exit 2 ;;
+  *) echo "usage: fm-wake-drain.sh [--full-decisions | --ack-through SEQUENCE --recovery-generation GENERATION]" >&2; exit 2 ;;
 esac
 
 [ "$ACTOR" != branch ] || require_branch_eligible_rows || exit 1
@@ -473,19 +478,45 @@ EOF
 # fm-classify-lib.sh's "incremental (cursor-backed) open-decisions fold").
 # Bounded and silent: prints nothing when no decision is open, which is the
 # common case.
+# Every open decision stays open on every drain, so re-printing the whole set
+# each turn invited hand filters that also hid new rows. A decision this actor
+# was already shown in full, unchanged since, is folded into one count line;
+# new and changed ones print in full. The shown set is staged in
+# DECISIONS_BASELINE_NEXT and committed only once the presentation reached
+# stdout, so a decision cut by the byte cap or a failed write is never folded.
+# --full-decisions prints every one and leaves the baseline alone, for callers
+# whose reader has not seen the earlier drains (session start, away return, the
+# away daemon). Only main folds: a branch session may be fresh on any wake.
+DECISIONS_FOLD=false
+[ "$FULL_DECISIONS" = true ] || [ "$ACTOR" != main ] || DECISIONS_FOLD=true
+DECISIONS_BASELINE="$STATE/.open-decisions-presented.$ACTOR"
+DECISIONS_BASELINE_NEXT=
 print_open_decisions_section() {
   local snapshot=${1:-} open task key verb note line item_bytes=220 global_bytes=4000
-  local output='' used=0 shown=0 omitted=0 bytes
+  local output='' used=0 shown=0 omitted=0 unchanged=0 bytes baseline='' seen='' tab=$'\t'
 
   if [ -n "$snapshot" ]; then
     open=$(scan_open_decisions_snapshot "$STATE" "$snapshot") || return 1
   else
     open=$(scan_open_decisions_incremental "$STATE") || return 1
   fi
+  if [ "$DECISIONS_FOLD" = true ]; then
+    DECISIONS_BASELINE_NEXT=$(mktemp "$STATE/.open-decisions-presented.next.XXXXXX") || return 1
+    [ ! -f "$DECISIONS_BASELINE" ] || baseline=$(cat "$DECISIONS_BASELINE") || return 1
+  fi
   [ -n "$open" ] || return 0
 
   while IFS=$(printf '\t') read -r task key verb note; do
     [ -n "$task" ] || continue
+    if [ "$DECISIONS_FOLD" = true ]; then
+      line="$task$tab$key$tab$verb$tab$note"
+      if printf '%s\n' "$baseline" | grep -qxF -- "$line"; then
+        seen="$seen$line
+"
+        unchanged=$((unchanged + 1))
+        continue
+      fi
+    fi
     # State the folded key on EVERY entry, "default" included. This section's
     # own hint asks the operator to pass that key to fm-send, and the note is
     # unedited worker prose that may itself carry a "[key=...]" token the key
@@ -509,20 +540,29 @@ print_open_decisions_section() {
 "
     used=$((used + bytes))
     shown=$((shown + 1))
+    seen="$seen$task$tab$key$tab$verb$tab$note
+"
   done <<EOF
 $open
 EOF
 
-  [ "$shown" -gt 0 ] || [ "$omitted" -gt 0 ] || return 0
-  printf 'OPEN DECISIONS (still open, folded from the durable status logs - not just the latest line):\n' || return 1
-  printf '%s' "$output" || return 1
+  [ -z "$DECISIONS_BASELINE_NEXT" ] || printf '%s' "$seen" > "$DECISIONS_BASELINE_NEXT" || return 1
+  [ "$shown" -gt 0 ] || [ "$omitted" -gt 0 ] || [ "$unchanged" -gt 0 ] || return 0
+  if [ "$shown" -gt 0 ] || [ "$omitted" -gt 0 ]; then
+    printf 'OPEN DECISIONS (still open, folded from the durable status logs - not just the latest line):\n' || return 1
+    printf '%s' "$output" || return 1
+  fi
   if [ "$omitted" -gt 0 ]; then
     printf 'OPEN DECISIONS: %d more omitted (byte cap)\n' "$omitted" || return 1
+  fi
+  if [ "$unchanged" -gt 0 ]; then
+    printf 'OPEN DECISIONS: %d unchanged since you were last shown them, still open; bin/fm-wake-drain.sh --full-decisions prints every one\n' "$unchanged" || return 1
   fi
   # Answerer-closes hint, printed at exactly the moment an answer gets written:
   # the send that answers a listed decision also closes it, so closure never
   # depends on the busy worker writing a matching resolved line (contract:
-  # bin/fm-send.sh header).
+  # bin/fm-send.sh header). A fully folded section has no new entry to answer.
+  [ "$shown" -gt 0 ] || [ "$omitted" -gt 0 ] || return 0
   printf "OPEN DECISIONS: close one by answering it: bin/fm-send.sh <task> --resolve-key <key> '<answer>'\n" || return 1
   printf 'OPEN DECISIONS: <key> is the [key=...] printed before the verb; a token inside a note is prose, not a key.\n' || return 1
 }
@@ -774,21 +814,22 @@ print_status_sections() {
       && print_open_decisions_section "$snapshot" \
       && print_record_divergence_section
   } > "$prepared"; then
-    rm -f -- "$prepared"
+    rm -f -- "$prepared" ${DECISIONS_BASELINE_NEXT:+"$DECISIONS_BASELINE_NEXT"}
     return 1
   fi
   # Prepare every section before presentation, but do not commit its receipt
   # until the prepared bytes reach stdout. If the consumer closes or fails,
   # leave the receipt behind so the next drain can recover the presentation.
-  if ! command cat "$prepared"; then
-    rm -f -- "$prepared"
-    return 1
-  fi
-  if ! status_commit_presentation_snapshot "$STATE" "$acknowledged"; then
-    rm -f -- "$prepared"
+  if ! command cat "$prepared" \
+    || ! status_commit_presentation_snapshot "$STATE" "$acknowledged"; then
+    rm -f -- "$prepared" ${DECISIONS_BASELINE_NEXT:+"$DECISIONS_BASELINE_NEXT"}
     return 1
   fi
   rm -f -- "$prepared"
+  if [ -n "$DECISIONS_BASELINE_NEXT" ]; then
+    mv -f -- "$DECISIONS_BASELINE_NEXT" "$DECISIONS_BASELINE" || return 1
+    DECISIONS_BASELINE_NEXT=
+  fi
 }
 
 print_status_presentation() {  # [<deduped-raw-rows>]
