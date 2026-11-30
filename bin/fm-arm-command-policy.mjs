@@ -26,6 +26,7 @@ const REASONS = {
   "broad-watcher-kill": "a broad process kill targeting the firstmate watcher is forbidden",
   "unclassifiable-protected-command": "unsupported or malformed shell syntax contains a protected watcher command",
   "watcher-direct": "bin/fm-watch.sh must not be run directly; arm the watcher with bin/fm-watch-arm.sh or run bin/fm-watch-checkpoint.sh instead",
+  "drain-filter": "bin/fm-wake-drain.sh output must not be piped into a filter, which can hide a new row or a required section; run it alone and read the whole presentation, which already folds unchanged open decisions",
 };
 
 function parseArguments(argv) {
@@ -609,6 +610,21 @@ function protectedIdentity(value, root) {
   return "";
 }
 
+// A wake-drain read piped anywhere: the presentation is the supervision input,
+// and a hand-chosen filter can hide a new row or a required section. Its
+// acknowledgement output is not a presentation.
+function drainPipedRead(analysis, root) {
+  const { nodeInfos, program } = analysis;
+  if (!nodeInfos) return false;
+  return nodeInfos.some((info, index) => {
+    if (!["|", "|&"].includes(program.separators[index])) return false;
+    const normalized = path.normalize(info.position.command?.value || "");
+    const relative = "bin/fm-wake-drain.sh";
+    if (normalized !== relative && normalized !== path.join(root, relative) && !normalized.endsWith(`/${relative}`)) return false;
+    return info.position.words[info.position.index + 1]?.value !== "--ack-through";
+  });
+}
+
 function hasUnclassifiableProtectedExpansion(word, root) {
   if (!word?.unquotedExpansion || protectedIdentity(word.value, root)) return false;
   return /(?:^|\/)fm-watch/.test(word.value);
@@ -917,6 +933,7 @@ function decision(command, root, home) {
   const analysis = analyzeProgram(command, context);
   if (analysis.broadKill) return deny("broad-watcher-kill");
   if (analysis.error && analysis.protectedFound) return deny("unclassifiable-protected-command");
+  if (drainPipedRead(analysis, context.root)) return deny("drain-filter");
   if (!analysis.protectedFound) return { decision: "allow" };
   if (analysis.nodeInfos?.some((info) => info.protectedKind === "watch")) return deny("watcher-direct");
   if (analysis.nestedProtected) return deny("watcher-nested");

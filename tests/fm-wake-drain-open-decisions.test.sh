@@ -215,6 +215,71 @@ test_over_long_decision_note_is_capped_with_a_marker() {
   pass "an over-long open decision is cut to its per-item budget with the shared truncation marker"
 }
 
+# Every open decision stays open on every drain, so re-printing all of them each
+# turn led supervisors to filter the drain by hand, which also hid new rows. A
+# decision main was already shown in full and that has not changed folds into one
+# count line; a new or changed one prints in full.
+test_unchanged_decisions_fold_into_a_count() {
+  local dir state out key
+  dir=$(make_case fold-unchanged)
+  state="$dir/state"
+  out="$dir/drain.out"
+  printf 'needs-decision [key=api-shape]: pick REST or RPC\n' > "$state/task1.status"
+  printf 'blocked [key=infra]: cannot reach the release host\n' > "$state/task2.status"
+
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" || fail "first drain failed"
+  grep -F 'task1 [key=api-shape]' "$out" >/dev/null || fail "first drain did not print the first decision"
+  grep -F 'task2 [key=infra]' "$out" >/dev/null || fail "first drain did not print the second decision"
+
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" || fail "second drain failed"
+  if grep -F '[key=' "$out" >/dev/null; then
+    fail "an unchanged decision was printed again in full: $(cat "$out")"
+  fi
+  grep -F 'OPEN DECISIONS: 2 unchanged since you were last shown them, still open' "$out" >/dev/null \
+    || fail "unchanged decisions were not folded into one count line: $(cat "$out")"
+
+  printf 'needs-decision [key=deploy]: ship now or wait\n' > "$state/task3.status"
+  printf 'needs-decision [key=api-shape]: pick REST or GraphQL instead\n' >> "$state/task1.status"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" || fail "third drain failed"
+  grep -F 'task3 [key=deploy] needs-decision: ship now or wait' "$out" >/dev/null \
+    || fail "a new decision was not printed in full: $(cat "$out")"
+  grep -F 'task1 [key=api-shape] needs-decision: pick REST or GraphQL instead' "$out" >/dev/null \
+    || fail "a changed decision was not printed in full: $(cat "$out")"
+  grep -F 'OPEN DECISIONS: 1 unchanged' "$out" >/dev/null \
+    || fail "the one unchanged decision was not counted: $(cat "$out")"
+
+  FM_STATE_OVERRIDE="$state" "$DRAIN" --full-decisions > "$out" || fail "full drain failed"
+  for key in api-shape infra deploy; do
+    grep -F "[key=$key]" "$out" >/dev/null || fail "--full-decisions did not print $key: $(cat "$out")"
+  done
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" || fail "drain after the full drain failed"
+  grep -F 'OPEN DECISIONS: 3 unchanged' "$out" >/dev/null \
+    || fail "--full-decisions changed what the ordinary drain folds: $(cat "$out")"
+  pass "unchanged open decisions fold into a count while new and changed ones print in full"
+}
+
+# A decision the byte cap held back was never shown, so it must not fold.
+test_byte_capped_decision_is_not_folded() {
+  local dir state out i
+  dir=$(make_case fold-capped)
+  state="$dir/state"
+  out="$dir/drain.out"
+  for i in $(seq 10 39); do
+    {
+      printf 'needs-decision [key=k%s]: question %s' "$i" "$i"
+      awk 'BEGIN { while (i++ < 20) printf " padding" }'
+      printf '\n'
+    } > "$state/task$i.status"
+  done
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" || fail "first drain failed"
+  grep -E 'OPEN DECISIONS: [0-9]+ more omitted \(byte cap\)' "$out" >/dev/null \
+    || fail "the fixture did not reach the byte cap: $(cat "$out")"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" || fail "second drain failed"
+  grep -F 'task39 [key=k39]' "$out" >/dev/null \
+    || fail "a decision held back by the byte cap was folded instead of printed: $(cat "$out")"
+  pass "a decision the byte cap held back prints in full on the next drain"
+}
+
 test_buried_decision_still_surfaces
 test_over_long_decision_note_is_capped_with_a_marker
 test_explicit_resolution_closes_it
@@ -224,3 +289,5 @@ test_no_open_decisions_prints_nothing
 test_open_decision_surfaces_even_with_an_unrelated_queued_wake
 test_buried_decision_surfaces_on_the_empty_queue_fast_path
 test_status_symlink_is_not_followed
+test_unchanged_decisions_fold_into_a_count
+test_byte_capped_decision_is_not_folded
