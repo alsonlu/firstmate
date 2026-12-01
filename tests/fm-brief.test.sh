@@ -1173,6 +1173,52 @@ test_scout_completion_write_exception_is_task_scoped() {
   pass "fm-brief.sh: scouts may attest only their own empty inventory through the guarded command"
 }
 
+# A captain-only decision found during research reaches the captain as a
+# question round the worker keeps working around: one keyed needs-decision line
+# pointing at a round file under the task's own data directory. Ship and scout
+# render the same rule; a secondmate charter routes through its own charter.
+test_ship_and_scout_teach_question_rounds() {
+  local home id brief mode charter
+  home="$TMP_ROOT/question-round-home"
+  mkdir -p "$home/data" "$home/config"
+  : > "$home/config/wait-no-turns"
+  for mode in no-mistakes direct-PR local-only scout; do
+    id="brief-questions-$(printf '%s' "$mode" | tr '[:upper:]' '[:lower:]')"
+    if [ "$mode" = scout ]; then
+      FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" sample --scout >/dev/null 2>&1 \
+        || fail "scout scaffold exited non-zero"
+    else
+      FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" sample --mode "$mode" >/dev/null 2>&1 \
+        || fail "$mode ship scaffold exited non-zero"
+    fi
+    brief="$home/data/$id/brief.md"
+    assert_grep "ask it as a question round instead of stopping" "$brief" \
+      "$mode brief did not offer the question round"
+    assert_grep "Write the round to \`$home/data/$id/questions-<n>.md\`" "$brief" \
+      "$mode brief did not put the round file under the task's own data directory"
+    assert_grep "in the round format of \`$ROOT/.agents/skills/grilling/SKILL.md\`" "$brief" \
+      "$mode brief did not point at the grilling round format"
+    assert_grep 'your recommended answer worded so "yes" accepts it, and say what each answer changes' "$brief" \
+      "$mode brief dropped the recommendation or consequence of each answer"
+    assert_grep "needs-decision [at=<epoch>] [key=questions-<n>]: questions file=$home/data/$id/questions-<n>.md" "$brief" \
+      "$mode brief did not render the keyed question-round status line"
+    assert_grep "keep working on everything not downstream of those questions" "$brief" \
+      "$mode brief stopped the worker on a question round"
+    assert_grep "A fact you can find yourself is never a question." "$brief" \
+      "$mode brief let facts become captain questions"
+    assert_grep "have nothing left to work on (a question round under rule 6 can leave you work), end your turn at once" "$brief" \
+      "$mode brief's waiting rule contradicts keeping work going after a question round"
+  done
+  assert_grep "write only the report, rule 6 question-round files, and status file below" \
+    "$home/data/brief-questions-scout/brief.md" "scout outside-write rule forbids its own question-round file"
+  FM_HOME="$home" FM_SECONDMATE_CHARTER='sample reviews' \
+    "$ROOT/bin/fm-brief.sh" brief-questions-mate --secondmate --no-projects >/dev/null 2>&1 \
+    || fail "secondmate scaffold exited non-zero"
+  charter="$home/data/brief-questions-mate/brief.md"
+  assert_no_grep "questions-<n>.md" "$charter" "secondmate charter received the crewmate question-round rule"
+  pass "fm-brief.sh: ships and scouts ask captain-only decisions as a keyed question round and keep working"
+}
+
 # A scout brief offers the Lavish review loop for every compatible board version,
 # including older builds that use the legacy reply path.
 test_scout_lavish_line_follows_presentation_floor() {
@@ -1764,6 +1810,7 @@ test_ship_and_scout_teach_validation_round_pause
 test_scout_and_secondmate_load_decision_hold_policy
 test_scout_completion_write_exception_is_task_scoped
 test_scout_and_secondmate_scaffold
+test_ship_and_scout_teach_question_rounds
 test_scout_lavish_line_follows_presentation_floor
 test_inbox_listing_command_is_safe_on_empty_inbox
 test_workers_wait_without_spending_turns
