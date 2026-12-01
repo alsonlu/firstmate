@@ -300,6 +300,46 @@ test_answer_starts_work_never_orphans() {
   pass "fm-send --resolve-key: an answer that starts a workstream leaves no orphaned decision"
 }
 
+# The question round fm-brief.sh teaches ships and scouts must ride this same
+# machinery end to end: the exact status line the generated brief renders opens
+# a decision under its questions-<n> key that survives the worker's continued
+# work, and firstmate's answer with that key delivers the captain's words and
+# closes it.
+test_brief_question_round_opens_and_answer_closes() {
+  local dir fb log home rc out brief template line
+  dir="$TMP_ROOT/question-round"; mkdir -p "$dir"
+  fb=$(make_stubs "$dir"); log="$dir/send.log"
+  home=$(setup_home question-round)
+  mkdir -p "$home/data"
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" t4 sample --scout >/dev/null 2>&1 \
+    || fail "could not scaffold the scout brief"
+  brief="$home/data/t4/brief.md"
+  # shellcheck disable=SC2016 # Backticks are literal generated Markdown.
+  template=$(sed -n 's/.*Then append `\(needs-decision [^`]*\)`.*/\1/p' "$brief")
+  [ -n "$template" ] || fail "the generated brief carries no question-round status line"
+  line=${template//<epoch>/$(date +%s)}
+  line=${line//<n>/1}
+  fm_write_meta "$home/state/t4.meta" "window=sess:fm-t4" "kind=scout"
+  printf '%s\n' "$line" > "$home/state/t4.status"
+  printf 'working: kept going on the questions-independent half\n' >> "$home/state/t4.status"
+
+  out=$(drain_out "$home")
+  printf '%s' "$out" | grep -F '[key=questions-1]' >/dev/null \
+    || fail "the brief's question-round line did not open a keyed decision: $out"
+  printf '%s' "$out" | grep -F "questions file=$home/data/t4/questions-1.md" >/dev/null \
+    || fail "the open decision lost its pointer to the round file: $out"
+
+  run_send "$fb" "$home" "$log" t4 --resolve-key questions-1 "Q1 yes. Q2 keep the old API."; rc=$?
+  expect_code 0 "$rc" "the captain's answer to the round should send"
+  grep -qF "Q1 yes. Q2 keep the old API." "$home/state/t4.inbox/001.msg" \
+    || fail "the captain's words did not reach the worker's inbox"
+  out=$(drain_out "$home")
+  if printf '%s' "$out" | grep -F 'OPEN DECISIONS' >/dev/null; then
+    fail "the answered question round still lists as open: $out"
+  fi
+  pass "fm-send --resolve-key: a brief-generated question round opens under its key and the answer closes it"
+}
+
 test_routine_steer_never_closes() {
   local dir fb log home rc out
   dir="$TMP_ROOT/routine"; mkdir -p "$dir"
@@ -1178,6 +1218,7 @@ test_refusal_resend_carries_its_own_routing_context
 test_empty_status_open_set_still_offers_the_keyed_resend
 test_refusal_keyed_resend_keeps_the_accepted_keys
 test_colon_first_key_position_is_answerable
+test_brief_question_round_opens_and_answer_closes
 test_answer_starts_work_never_orphans
 test_routine_steer_never_closes
 test_not_open_key_refuses_before_send
