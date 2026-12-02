@@ -246,6 +246,9 @@ test_pstack_section_per_kind_and_mode() {
     assert_grep "$home/data/$id/pstack.md" "$brief" "$id: the pstack report path is missing"
     assert_grep "$home/data/$id/decisions.tsv" "$brief" "$id: the decision log path is missing"
     assert_grep 'never use its delegation or orchestration skills' "$brief" "$id: the delegation boundary is missing"
+    assert_grep '`pstack:comment-sicko` agent (or follow `pstack:no-comments`)' "$brief" "$id: the no-comments pass is missing"
+    assert_grep 'overrides "match the surrounding code" for comments' "$brief" "$id: the no-comments override of matching surrounding code is missing"
+    assert_grep "\`pstack:no-comments - <what it removed> - <evidence>\` line in \`$home/data/$id/pstack.md\`" "$brief" "$id: the no-comments report line is missing"
   done
   assert_grep 'under a `pstack:` heading in the body of your last commit message' "$home/data/ps-nm/brief.md" \
     "no-mistakes: the review handoff of the pstack lines is missing"
@@ -257,6 +260,7 @@ test_pstack_section_per_kind_and_mode() {
   brief="$home/data/ps-scout/brief.md"
   grep -qx 'Pstack contract: v1' "$brief" || fail "scout: brief lacks the pstack contract line"
   assert_no_grep 'pstack:blast-radius' "$brief" "scout: a report-only task was told to gate a merge"
+  assert_no_grep 'pstack:no-comments' "$brief" "scout: a report-only task was told to run the no-comments pass"
   assert_grep "$home/data/ps-scout/pstack.md" "$brief" "scout: the pstack report path is missing"
 
   FM_HOME="$home" FM_SECONDMATE_CHARTER='own the docs' "$ROOT/bin/fm-brief.sh" ps-mate --secondmate --no-projects >/dev/null 2>&1 \

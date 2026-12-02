@@ -14,7 +14,9 @@
 # never refused for a report it was never asked to write.
 # fm_pstack_report_refusal <kind> <status-line> <meta> refuses a ship or scout
 # `done:` while that report is missing, empty, or silent on one of the
-# always-applied principles; bin/fm-dod-lib.sh's fm_dod_accept_ship_done calls
+# always-applied principles, and a ship whose branch changes more than prose
+# files while it is silent on pstack:no-comments (fm_pstack_ship_changes_code;
+# a branch it cannot inspect counts as changing code); bin/fm-dod-lib.sh's fm_dod_accept_ship_done calls
 # it first, so every done-acceptance caller reports the refusal the same way it
 # reports the named-head gate. On refusal stdout holds one line telling the
 # worker exactly what to write.
@@ -28,7 +30,10 @@
 
 # shellcheck source=bin/fm-classify-lib.sh
 . "$(d=${BASH_SOURCE[0]%/*}; [ "$d" != "${BASH_SOURCE[0]}" ] || d=.; cd "${d:-/}" && pwd)/fm-classify-lib.sh"
+# shellcheck source=bin/fm-tangle-lib.sh
+. "$(d=${BASH_SOURCE[0]%/*}; [ "$d" != "${BASH_SOURCE[0]}" ] || d=.; cd "${d:-/}" && pwd)/fm-tangle-lib.sh"
 
+FM_PSTACK_NO_COMMENTS='pstack:no-comments'
 FM_PSTACK_ALWAYS='pstack:principle-prove-it-works pstack:principle-fix-root-causes pstack:principle-laziness-protocol'
 FM_PSTACK_DEFAULT_GLOBS='.carbon/**
 k8smulti/**
@@ -58,6 +63,9 @@ EOF
 - Builds: \`pstack:architect\` before you write new structure.
 - Risky changes: \`pstack:blast-radius\` whenever the change touches IAM, auth, deploy, infrastructure, or CI workflow paths, or shared code you do not trust.
   Write its report to \`$dir/blast-radius.md\` and name in it the full commit SHA of the head it examined: a PR touching sensitive paths does not merge until that report names its current head.
+- Code changes: before you report done, run a no-comments pass on your own diff: spawn the \`pstack:comment-sicko\` agent (or follow \`pstack:no-comments\`) on it, delete every comment it rejects, keep only its listed exceptions, and turn a real constraint into a name, a type, or a test.
+  This overrides "match the surrounding code" for comments: never add a comment because the code around yours has them.
+  Save its report to \`$dir/no-comments.md\` and record a \`$FM_PSTACK_NO_COMMENTS - <what it removed> - <evidence>\` line in \`$dir/pstack.md\`; a done is refused for a branch that changes more than prose files without both, and while any comment the branch adds falls outside the pstack exceptions.
 EOF
   else
     printf '%s\n' "- Design or planning findings: \`pstack:architect\`."
@@ -87,8 +95,84 @@ fm_pstack_meta_line() {  # <kind> <brief> <data-dir> <task-id>
   fi
 }
 
+fm_pstack_ship_diff_base() {  # <meta>; sets FM_PSTACK_WT and FM_PSTACK_MB
+  local meta=$1 base ref
+  FM_PSTACK_WT=$(grep '^worktree=' "$meta" 2>/dev/null | tail -1 | cut -d= -f2-)
+  FM_PSTACK_MB=''
+  base=$(grep '^base_branch=' "$meta" 2>/dev/null | tail -1 | cut -d= -f2-)
+  { [ -n "$FM_PSTACK_WT" ] && git -C "$FM_PSTACK_WT" rev-parse --git-dir >/dev/null 2>&1; } || return 1
+  [ -n "$base" ] || base=$(fm_default_branch "$FM_PSTACK_WT") || return 1
+  for ref in "$base" "origin/$base"; do
+    FM_PSTACK_MB=$(git -C "$FM_PSTACK_WT" merge-base HEAD "$ref" 2>/dev/null) && return 0
+  done
+  FM_PSTACK_MB=''
+  return 1
+}
+
+fm_pstack_ship_changes_code() {  # <meta>
+  local files
+  fm_pstack_ship_diff_base "$1" || return 0
+  files=$({ git -C "$FM_PSTACK_WT" diff --name-only "$FM_PSTACK_MB"; git -C "$FM_PSTACK_WT" ls-files --others --exclude-standard; } 2>/dev/null) || return 0
+  printf '%s\n' "$files" | grep -v -e '^$' -e '\.\(md\|markdown\|txt\)$' | grep -q .
+}
+
+fm_pstack_scan_file() {  # <file> <ext> <added-line-numbers>
+  awk -v ext="$2" -v added=" $3 " -v file="$1" '
+    function flush(next_line,   i, doc) {
+      doc = (ext != "sh" && ext != "py" && next_line ~ exp_re)
+      for (i = 1; i <= nb; i++) {
+        if (!(bl[i] in isadd) || doc) continue
+        if (tolower(bt[i]) ~ /copyright|license|spdx|prettier-ignore/) continue
+        if (bt[i] ~ /^(#|\/\/|\/\*+|\*)[ \t]*https?:\/\/[^ \t]+[ \t]*(\*\/)?$/) continue
+        printf "%s:%d: %s\n", file, bl[i], bt[i]
+      }
+      nb = 0
+    }
+    BEGIN {
+      n = split(added, a, " ")
+      for (i = 1; i <= n; i++) isadd[a[i]] = 1
+      exp_re = (ext == "go") ? "^(func (\\([^)]*\\) *)?[A-Z]|type [A-Z]|var [A-Z]|const [A-Z])" : "^(export |module\\.exports|exports\\.)"
+    }
+    {
+      t = $0
+      s = t
+      sub(/^[ \t]+/, "", s)
+      c = 0
+      if (inblk) { c = 1; if (index(s, "*/")) inblk = 0 }
+      else if (ext == "sh" || ext == "py") { c = (s ~ /^#/ && !(NR == 1 && s ~ /^#!/)) }
+      else if (s ~ /^\/\//) c = 1
+      else if (s ~ /^\/\*/) { c = 1; if (!index(substr(s, 3), "*/")) inblk = 1 }
+      if (c) { nb++; bl[nb] = NR; bt[nb] = s }
+      else flush(s)
+    }
+    END { flush("") }
+  ' "$1"
+}
+
+fm_pstack_added_comments() {  # <meta>; prints file:line: text per added comment outside the pstack exceptions
+  local f ext added
+  fm_pstack_ship_diff_base "$1" || return 0
+  while IFS= read -r f; do
+    [ -n "$f" ] && [ -f "$FM_PSTACK_WT/$f" ] || continue
+    ext=${f##*.}
+    case "$ext" in
+      ts|tsx|js|jsx|mjs|cjs) ext=ts ;;
+      sh|bash) ext=sh ;;
+      py|go) ;;
+      *) continue ;;
+    esac
+    added=$(git -C "$FM_PSTACK_WT" diff -U0 "$FM_PSTACK_MB" -- "$f" 2>/dev/null | awk '
+      /^@@ / { split($3, p, ","); st = substr(p[1], 2) + 0; ct = (p[2] == "" ? 1 : p[2] + 0); for (i = 0; i < ct; i++) printf "%d ", st + i }')
+    if [ -z "$added" ] && ! git -C "$FM_PSTACK_WT" ls-files --error-unmatch -- "$f" >/dev/null 2>&1; then
+      added=$(seq 1 "$(wc -l < "$FM_PSTACK_WT/$f")" | tr '\n' ' ')
+    fi
+    [ -n "$added" ] || continue
+    ( cd "$FM_PSTACK_WT" && fm_pstack_scan_file "$f" "$ext" "$added" )
+  done < <({ git -C "$FM_PSTACK_WT" diff --name-only --diff-filter=ACMR "$FM_PSTACK_MB"; git -C "$FM_PSTACK_WT" ls-files --others --exclude-standard; } 2>/dev/null)
+}
+
 fm_pstack_report_refusal() {  # <kind> <status-line> <meta>
-  local kind=$1 line=$2 meta=$3 report skill missing=''
+  local kind=$1 line=$2 meta=$3 report skill missing='' nc offenders
   case "$kind" in ship|scout) ;; *) return 0 ;; esac
   [ "$(status_line_verb "$line")" = "done" ] || return 0
   report=$(fm_pstack_meta_report "$meta") || return 0
@@ -100,9 +184,24 @@ fm_pstack_report_refusal() {  # <kind> <status-line> <meta>
   for skill in $FM_PSTACK_ALWAYS; do
     grep -qF -- "$skill" "$report" || missing="$missing${missing:+, }$skill"
   done
-  [ -n "$missing" ] || return 0
-  printf '%s\n' "pstack report $report does not name $missing; add a line for each saying what it changed or why it did not apply, then report done again"
-  return 1
+  if [ "$kind" = ship ] && ! grep -qF -- "$FM_PSTACK_NO_COMMENTS" "$report" && fm_pstack_ship_changes_code "$meta"; then
+    missing="$missing${missing:+, }$FM_PSTACK_NO_COMMENTS"
+  fi
+  if [ -n "$missing" ]; then
+    printf '%s\n' "pstack report $report does not name $missing; add a line for each saying what it changed or why it did not apply, then report done again"
+    return 1
+  fi
+  [ "$kind" = ship ] && fm_pstack_ship_changes_code "$meta" || return 0
+  nc="${report%/*}/no-comments.md"
+  if [ ! -f "$nc" ] || [ -L "$nc" ] || [ -z "$(tr -d '[:space:]' < "$nc" 2>/dev/null)" ]; then
+    printf '%s\n' "no-comments report missing: save the pstack:comment-sicko report on your diff to $nc, then report done again"
+    return 1
+  fi
+  offenders=$(fm_pstack_added_comments "$meta")
+  if [ -n "$offenders" ]; then
+    printf '%s\n' "the branch adds comments outside the pstack:no-comments exceptions; delete each or turn it into a name, type, or test, then report done again: $(printf '%s\n' "$offenders" | head -20 | tr '\n' ';')"
+    return 1
+  fi
 }
 
 fm_pstack_sensitive_globs() {  # <config-dir>
