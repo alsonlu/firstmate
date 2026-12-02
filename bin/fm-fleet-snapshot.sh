@@ -269,10 +269,10 @@ reported unreadable with the reason; collection never computes a summary in
 that home.
 Each local per-task current-state read is bounded by FM_SNAPSHOT_CREW_STATE_TIMEOUT
 (default 10 seconds); a read that hits the bound reports state unknown. Local task
-observations run in batches of up to FM_SNAPSHOT_LOCAL_READ_CONCURRENCY tasks
+observations run with up to FM_SNAPSHOT_LOCAL_READ_CONCURRENCY tasks in flight
 (default 8), each task's status-history fold and row composition running in its
-own observation worker, and each batch waits for its slowest task before the next
-batch starts. That fold and the bounded current-state read both scan the task's
+own observation worker, and a finished worker's slot is refilled at once rather
+than waiting on the slowest task. That fold and the bounded current-state read both scan the task's
 whole status history, so collection time still grows with accumulated history.
 Remote secondmate endpoint liveness is not probed by this command.
 Terminal contradiction evidence uses
@@ -705,14 +705,13 @@ prefetch_task_observations() {  # <meta> <id>
 # Each task's observations and row composition are independent of every other
 # task's. Start each task's current-state and endpoint reads together, fold its
 # status history while they run, and compose its row in the same worker. Workers
-# run in batches of up to FM_SNAPSHOT_LOCAL_READ_CONCURRENCY tasks and each batch
-# waits for its slowest task, so a fleet pays its slowest task once per batch
-# rather than every task's no-mistakes response window and status history in
-# series, while every command bound remains owned by fm-timeout-lib.sh. The fold
-# still scans each task's whole history, so a batch's cost grows with its longest
-# accumulated history.
+# keep up to FM_SNAPSHOT_LOCAL_READ_CONCURRENCY tasks in flight, refilling a slot
+# as soon as any worker exits, so a fleet pays roughly its slowest task plus the
+# remaining work spread across the slots rather than every task's no-mistakes
+# response window and status history in series, while every command bound remains
+# owned by fm-timeout-lib.sh. The fold still scans each task's whole history.
 prefetch_task_current_states() {
-  local meta captured_meta id active=0 index=0 rc=0
+  local meta captured_meta id index=0 rc=0
   local -a pids=()
   snapshot_task_cleanup
   SNAPSHOT_TASK_DIR=$(umask 077; mktemp -d "${TMPDIR:-/tmp}/fm-fleet-tasks.XXXXXX") || return 1
@@ -740,19 +739,17 @@ prefetch_task_current_states() {
     SNAPSHOT_TASK_META_COUNT=$((SNAPSHOT_TASK_META_COUNT + 1))
   done
   while [ "$index" -lt "$SNAPSHOT_TASK_META_COUNT" ]; do
+    # Sliding window: a free slot is refilled as soon as any worker exits.
+    while [ "$(jobs -r | wc -l)" -ge "$FM_SNAPSHOT_LOCAL_READ_CONCURRENCY" ]; do
+      sleep 0.05
+    done
     meta=${SNAPSHOT_TASK_METAS[index]}
     id=$(basename "$meta" .meta)
     prefetch_task_observations "$meta" "$id" &
-    pids[active]=$!
-    active=$((active + 1))
+    pids[${#pids[@]}]=$!
     index=$((index + 1))
-    if [ "$active" -ge "$FM_SNAPSHOT_LOCAL_READ_CONCURRENCY" ]; then
-      snapshot_wait_current_reads "${pids[@]}" || rc=1
-      pids=()
-      active=0
-    fi
   done
-  if [ "$active" -gt 0 ]; then
+  if [ "${#pids[@]}" -gt 0 ]; then
     snapshot_wait_current_reads "${pids[@]}" || rc=1
   fi
   if [ "$rc" -ne 0 ]; then
@@ -765,35 +762,59 @@ prefetch_task_current_states() {
 task_json_row() {  # <captured-meta> <id>
   local meta=$1 id=$2 original_meta kind harness mode yolo project worktree home projects spawn_gen branch backend target status_log report_path
   local remote_host remote_root current_file endpoint_file observation_line
-  local pr pr_source event_json current_json endpoint_exists agent_alive meta_json status_json report_json worktree_json home_json
-  local last_event_raw current_state current_source pending_decision blocked_event report_present=0 pr_from_status
+  local pr pr_source event_json current_json endpoint_exists agent_alive status_json
+  local last_event_raw current_state current_source pr_from_status
   local open_decisions_tsv open_decisions_json
 
   original_meta="$STATE/$id.meta"
-  kind=$(meta_value "$meta" kind)
-  [ -n "$kind" ] || kind=ship
-  harness=$(meta_value "$meta" harness)
-  mode=$(meta_value "$meta" mode)
-  yolo=$(meta_value "$meta" yolo)
-  project=$(meta_value "$meta" project)
-  worktree=$(meta_value "$meta" worktree)
-  home=$(meta_value "$meta" home)
-  projects=$(meta_value "$meta" projects)
-  spawn_gen=$(meta_value "$meta" spawn_gen)
-  branch=$(meta_value "$meta" branch)
-  remote_host=$(meta_value "$meta" remote_host)
-  remote_root=$(meta_value "$meta" remote_root)
+  # One pass over the metadata, last assignment wins, as fm_meta_get reads it.
+  local m_kind='' m_harness='' m_mode='' m_yolo='' m_project='' m_worktree='' m_home='' m_projects=''
+  local m_spawn_gen='' m_branch='' m_remote_host='' m_remote_root='' m_remote_backend='' m_remote_target=''
+  local m_pr='' m_pr_head='' meta_line
+  if [ -f "$meta" ]; then
+    while IFS= read -r meta_line || [ -n "$meta_line" ]; do
+      case "$meta_line" in
+        kind=*) m_kind=${meta_line#*=} ;;
+        harness=*) m_harness=${meta_line#*=} ;;
+        mode=*) m_mode=${meta_line#*=} ;;
+        yolo=*) m_yolo=${meta_line#*=} ;;
+        project=*) m_project=${meta_line#*=} ;;
+        worktree=*) m_worktree=${meta_line#*=} ;;
+        home=*) m_home=${meta_line#*=} ;;
+        projects=*) m_projects=${meta_line#*=} ;;
+        spawn_gen=*) m_spawn_gen=${meta_line#*=} ;;
+        branch=*) m_branch=${meta_line#*=} ;;
+        remote_host=*) m_remote_host=${meta_line#*=} ;;
+        remote_root=*) m_remote_root=${meta_line#*=} ;;
+        remote_backend=*) m_remote_backend=${meta_line#*=} ;;
+        remote_target=*) m_remote_target=${meta_line#*=} ;;
+        pr=*) m_pr=${meta_line#*=} ;;
+        pr_head=*) m_pr_head=${meta_line#*=} ;;
+      esac
+    done < "$meta" 2>/dev/null || true
+  fi
+  kind=${m_kind:-ship}
+  harness=$m_harness
+  mode=$m_mode
+  yolo=$m_yolo
+  project=$m_project
+  worktree=$m_worktree
+  home=$m_home
+  projects=$m_projects
+  spawn_gen=$m_spawn_gen
+  branch=$m_branch
+  remote_host=$m_remote_host
+  remote_root=$m_remote_root
   if [ -n "$remote_host" ]; then
-    backend=$(meta_value "$meta" remote_backend)
-    [ -n "$backend" ] || backend=unknown
-    target=$(meta_value "$meta" remote_target)
+    backend=${m_remote_backend:-unknown}
+    target=$m_remote_target
   else
     backend=$(fm_backend_of_meta "$meta")
     target=$(fm_backend_target_of_meta "$meta")
   fi
   status_log="$SNAPSHOT_TASK_DIR/$id.status"
   report_path="$SNAPSHOT_TASK_DIR/$id.report"
-  pr=$(meta_value "$meta" pr)
+  pr=$m_pr
   pr_source=meta
   if [ -z "$pr" ]; then
     pr_from_status=$(first_pr_url_in_file "$status_log" || true)
@@ -840,8 +861,6 @@ task_json_row() {  # <captured-meta> <id>
     [ splits("\n") | select(length > 0)
       | (capture("^(?<key>[^\t]*)\t(?<verb>[^\t]*)\t(?<summary>.*)$")?)
       | select(. != null) ]')
-  pending_decision=$(printf '%s' "$open_decisions_json" | jq 'if any(.[]; .verb == "needs-decision") then 1 else 0 end')
-  blocked_event=$(printf '%s' "$open_decisions_json" | jq 'if any(.[]; .verb == "blocked") then 1 else 0 end')
 
   endpoint_exists=null
   agent_alive=not_checked
@@ -852,19 +871,18 @@ task_json_row() {  # <captured-meta> <id>
       agent_alive=*) agent_alive=${observation_line#*=} ;;
     esac
   done < "$endpoint_file" || return 1
-  [ -f "$report_path" ] && report_present=1 || report_present=0
-  meta_json=$(path_present_json "$original_meta" "$meta")
-  status_json=$event_json
-  report_json=$(path_present_json "$DATA/$id/report.md" "$report_path")
-  if [ -n "$worktree" ]; then worktree_json=$(path_present_json "$worktree"); else worktree_json=$(jq -n '{path:null,present:false}'); fi
-  if [ -n "$home" ] && [ -n "$remote_host" ]; then
-    home_json=$(jq -n --arg path "$home" '{path:$path,present:null}')
+  # {path,present} objects are built by the final jq from these flags, so they
+  # cost no extra process each.
+  local meta_present=false report_file_present=false worktree_present=false home_present=false
+  [ -e "$meta" ] && meta_present=true
+  [ -e "$report_path" ] && report_file_present=true
+  [ -n "$worktree" ] && [ -e "$worktree" ] && worktree_present=true
+  if [ -n "$home" ] && [ -z "$remote_host" ]; then
+    [ -e "$home" ] && home_present=true
   elif [ -n "$home" ]; then
-    home_json=$(path_present_json "$home")
-  else
-    home_json=$(jq -n '{path:null,present:false}')
+    home_present=null
   fi
-
+  status_json=$event_json
   jq -n \
     --arg id "$id" \
     --arg kind "$kind" \
@@ -883,21 +901,20 @@ task_json_row() {  # <captured-meta> <id>
     --arg remote_root "$remote_root" \
     --arg pr "$pr" \
     --arg pr_source "$pr_source" \
-    --arg pr_head "$(meta_value "$meta" pr_head)" \
+    --arg pr_head "$m_pr_head" \
     --arg agent_alive "$agent_alive" \
     --arg observed_at "$SNAPSHOT_NOW" \
     --arg last_event_raw "$last_event_raw" \
     --argjson current_state "$current_json" \
-    --argjson meta_path "$meta_json" \
+    --arg original_meta "$original_meta" \
+    --arg report_path "$DATA/$id/report.md" \
+    --argjson meta_present "$meta_present" \
+    --argjson report_file_present "$report_file_present" \
+    --argjson worktree_present "$worktree_present" \
+    --argjson home_present "$home_present" \
     --argjson status_log "$status_json" \
-    --argjson report "$report_json" \
-    --argjson worktree_path "$worktree_json" \
-    --argjson home_path "$home_json" \
     --argjson endpoint_exists "$endpoint_exists" \
     --argjson open_decisions "$open_decisions_json" \
-    --argjson pending_decision "$(bool_json "$pending_decision")" \
-    --argjson blocked_event "$(bool_json "$blocked_event")" \
-    --argjson report_present "$(bool_json "$report_present")" \
     '{
       id:$id,
       kind:$kind,
@@ -910,11 +927,11 @@ task_json_row() {  # <captured-meta> <id>
       backend:$backend,
       remote:(if $remote_host == "" then null else {host:$remote_host,root:$remote_root} end),
       paths:{
-        meta:$meta_path,
+        meta:{path:$original_meta,present:$meta_present},
         status_log:$status_log,
-        worktree:$worktree_path,
-        home:$home_path,
-        report:$report
+        worktree:{path:($worktree | if . == "" then null else . end),present:$worktree_present},
+        home:{path:($home | if . == "" then null else . end),present:$home_present},
+        report:{path:$report_path,present:$report_file_present}
       },
       secondmate_projects:($projects | if . == "" then [] else split(",") | map(gsub("^[[:space:]]+|[[:space:]]+$"; "")) | map(select(. != "")) end),
       current_state:($current_state + {observed_at:$observed_at,freshness:"fresh"}),
@@ -925,10 +942,10 @@ task_json_row() {  # <captured-meta> <id>
         observed_at:$observed_at,freshness:"fresh"},
       pr:{url:($pr | if . == "" then null else . end),source:$pr_source,head:($pr_head | if . == "" then null else . end)},
       hints:{
-        pending_decision:$pending_decision,
-        blocked_event:$blocked_event,
+        pending_decision:any($open_decisions[]; .verb == "needs-decision"),
+        blocked_event:any($open_decisions[]; .verb == "blocked"),
         open_decisions:$open_decisions,
-        scout_report_present:$report_present,
+        scout_report_present:$report_file_present,
         last_event_text:$last_event_raw
       },
       actions:(
@@ -1983,18 +2000,14 @@ secondmate_landed_from_current_json() {  # <secondmate-current-json-file> <outpu
 }
 
 scout_report_lines() {
-  local report id
   if [ ! -d "$DATA" ]; then
     jq -n '[]'
     return 0
   fi
+  # One jq reads every path; the id is the report's parent directory name.
   LC_ALL=C find "$DATA" -mindepth 2 -maxdepth 2 -type f -name report.md -print \
     | sort \
-    | while IFS= read -r report; do
-      id=$(basename "$(dirname "$report")")
-      jq -n --arg id "$id" --arg path "$report" '{id:$id,path:$path}'
-    done \
-    | jq -s 'sort_by(.id)'
+    | jq -R -s '[split("\n")[] | select(length > 0) | {id:(split("/") | .[-2]), path:.}] | sort_by(.id)'
 }
 
 BACKLOG_JSON=$(backlog_json) || { echo "fm-fleet-snapshot: backlog read failed" >&2; exit 1; }
@@ -2007,10 +2020,10 @@ contribution_tasks_json() {
     if fm_merge_authority_resolve "$FM_HOME" "$STATE" "$meta" "$id"; then
       merge_authority=$FM_MERGE_AUTHORITY
     fi
-    jq -n --arg id "$id" --arg kind "$(meta_value "$meta" kind)" \
-      --arg url "$(meta_value "$meta" pr)" --arg head "$(meta_value "$meta" pr_head)" \
-      --arg merge_authority "$merge_authority" '{id:$id,kind:$kind,pr:{url:$url,head:$head},merge_authority:$merge_authority}'
-  done | jq -s .
+    printf '%s\t%s\t%s\t%s\t%s\n' "$id" "$(meta_value "$meta" kind)" \
+      "$(meta_value "$meta" pr)" "$(meta_value "$meta" pr_head)" "$merge_authority"
+  done | jq -R -s '[split("\n")[] | select(length > 0) | split("\t")
+    | {id:.[0],kind:.[1],pr:{url:.[2],head:.[3]},merge_authority:.[4]}]'
 }
 
 if [ "$OUTPUT_MODE" = contribution-input ]; then
