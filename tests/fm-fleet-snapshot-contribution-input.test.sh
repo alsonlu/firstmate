@@ -63,4 +63,45 @@ test_contribution_input_propagates_jq_failure() {
   pass "contribution-input propagates a failing jq assembly as a non-zero exit"
 }
 
+test_contribution_input_lists_every_task_with_its_pr() {
+  local home out
+  home=$(make_home rows)
+  write_backlog "$home"
+  printf 'kind=ship\npr=https://github.com/o/r/pull/7\npr_head=abc123\n' > "$home/state/alpha.meta"
+  printf 'kind=scout\n' > "$home/state/beta.meta"
+  out=$(FM_HOME="$home" "$SNAPSHOT" --contribution-input) || fail "contribution-input failed: $out"
+  printf '%s' "$out" | jq -e '(.tasks | map(.id)) == ["alpha","beta"]
+    and .tasks[0].kind == "ship" and .tasks[0].pr.url == "https://github.com/o/r/pull/7"
+    and .tasks[0].pr.head == "abc123" and .tasks[1].kind == "scout"
+    and .tasks[1].pr == {url:"",head:""}' >/dev/null \
+    || fail "contribution-input task rows changed shape: $out"
+  pass "contribution-input lists every task with its PR fields in id order"
+}
+
+test_json_snapshot_rows_and_scout_reports() {
+  local home out
+  home=$(make_home json-rows)
+  write_backlog "$home"
+  mkdir -p "$home/data/zeta" "$home/data/alpha" "$home/wt"
+  : > "$home/data/zeta/report.md"
+  : > "$home/data/alpha/report.md"
+  printf 'kind=scout\nworktree=%s\nhome=%s/missing\nspawn_gen=g1\nremote_host=\n' "$home/wt" "$home" > "$home/state/alpha.meta"
+  : > "$home/state/alpha.status"
+  out=$(FM_HOME="$home" "$SNAPSHOT" --json) || fail "json snapshot failed: $out"
+  printf '%s' "$out" | jq -e --arg h "$home" '(.scout_reports | map(.id)) == ["alpha","zeta"]
+    and .scout_reports[0].path == ($h + "/data/alpha/report.md")
+    and (.tasks | length) == 1 and .tasks[0].id == "alpha"
+    and .tasks[0].spawn_gen == "g1"
+    and .tasks[0].paths.meta == {path:($h + "/state/alpha.meta"),present:true}
+    and .tasks[0].paths.worktree == {path:($h + "/wt"),present:true}
+    and .tasks[0].paths.home == {path:($h + "/missing"),present:false}
+    and .tasks[0].paths.report == {path:($h + "/data/alpha/report.md"),present:true}
+    and .tasks[0].hints.scout_report_present == true
+    and .tasks[0].hints.pending_decision == false and .tasks[0].hints.blocked_event == false' >/dev/null \
+    || fail "json snapshot task row or scout report contract changed: $out"
+  pass "json snapshot keeps task path flags and scout report pointers"
+}
+
 test_contribution_input_propagates_jq_failure
+test_contribution_input_lists_every_task_with_its_pr
+test_json_snapshot_rows_and_scout_reports
