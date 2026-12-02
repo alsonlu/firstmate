@@ -157,7 +157,7 @@ fm_pstack_added_comments() {  # <meta>; prints file:line: text per added comment
     ext=${f##*.}
     case "$ext" in
       ts|tsx|js|jsx|mjs|cjs) ext=ts ;;
-      sh|bash) ext=sh ;;
+      sh|bash) ext='sh' ;;
       py|go) ;;
       *) continue ;;
     esac
