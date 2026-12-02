@@ -720,6 +720,76 @@ test_pstack_report_gates_only_marked_ship_and_scout_done() {
   pass "the pstack report gates a marked ship or scout done until it names every always-applied principle, and never a legacy task"
 }
 
+test_pstack_no_comments_line_gates_only_code_changing_ships() {
+  local dir repo wt meta report reason rc principles
+  dir="$TMP_ROOT/pstack-nocomments"
+  repo="$dir/repo"
+  wt="$dir/wt"
+  report="$dir/data/t1/pstack.md"
+  meta="$dir/t1.meta"
+  mkdir -p "$dir/data/t1"
+  git init --quiet -b main "$repo"
+  printf 'base\n' > "$repo/README.md"
+  git -C "$repo" add README.md
+  git -C "$repo" -c user.name=T -c user.email=t@example.invalid commit -qm initial
+  git -C "$repo" worktree add --quiet -b fm/t1 "$wt" main
+  printf 'kind=ship\nmode=local-only\nworktree=%s\nproject=%s\npstack_report=%s\n' "$wt" "$repo" "$report" > "$meta"
+  principles='pstack:principle-prove-it-works - a - a
+pstack:principle-fix-root-causes - b - b
+pstack:principle-laziness-protocol - c - c'
+  printf '%s\n' "$principles" > "$report"
+
+  printf 'more prose\n' >> "$wt/README.md"
+  git -C "$wt" -c user.name=T -c user.email=t@example.invalid commit -qam docs
+  pstack_gate ship "$meta" || fail "a prose-only ship was refused for the missing no-comments line"
+
+  printf '#!/usr/bin/env bash\n' > "$wt/tool.sh"
+  git -C "$wt" add tool.sh
+  git -C "$wt" -c user.name=T -c user.email=t@example.invalid commit -qm code
+  reason=$(pstack_gate ship "$meta")
+  rc=$?
+  [ "$rc" -eq 1 ] || fail "a code-changing ship without the no-comments line was accepted"
+  assert_contains "$reason" "does not name pstack:no-comments;" "the refusal did not name the missing no-comments line"
+  pstack_gate scout "$meta" || fail "a scout must be exempt from the no-comments line"
+
+  printf '%s\n' 'pstack:no-comments - removed 4 restating comments - comment-sicko pass on the diff' >> "$report"
+  reason=$(pstack_gate ship "$meta")
+  rc=$?
+  [ "$rc" -eq 1 ] || fail "a code-changing ship without its no-comments report was accepted"
+  assert_contains "$reason" "no-comments report missing: save" "the refusal did not ask for the no-comments report"
+  printf 'sicko: clean\n' > "$dir/data/t1/no-comments.md"
+  pstack_gate ship "$meta" || fail "a code-changing ship with a clean diff and its no-comments report was refused"
+
+  printf '%s\n' '# restates the next line' 'echo hi' '# SPDX-License-Identifier: MIT' '# https://example.invalid/browse/ABC-1' 'echo bye' > "$wt/tool.sh"
+  printf '%s\n' '// adds a thing' 'const x = 1' '' '/** Documented. */' 'export function f() {}' '// prettier-ignore' 'const y = 2' > "$wt/lib.ts"
+  printf '%s\n' '// Doc for Run.' 'func Run() {}' '// helper does stuff' 'func help() {}' > "$wt/lib.go"
+  reason=$(pstack_gate ship "$meta")
+  rc=$?
+  [ "$rc" -eq 1 ] || fail "a ship adding a stray comment was accepted"
+  assert_contains "$reason" "tool.sh:1: # restates the next line" "the shell comment was not named with its line"
+  assert_contains "$reason" "lib.ts:1: // adds a thing" "the ts comment was not named with its line"
+  assert_contains "$reason" "lib.go:3: // helper does stuff" "the go comment was not named with its line"
+  case "$reason" in
+    *"tool.sh:3"*|*"tool.sh:4"*|*"tool.sh:2:"*|*"lib.ts:4"*|*"lib.ts:6"*|*"lib.go:1"*) fail "an excepted or non-comment line was named: $reason" ;;
+  esac
+  printf '%s\n' 'echo hi' > "$wt/tool.sh"
+  printf '%s\n' 'const x = 1' '/** Documented. */' 'export function f() {}' > "$wt/lib.ts"
+  printf '%s\n' '// Doc for Run.' 'func Run() {}' > "$wt/lib.go"
+  pstack_gate ship "$meta" || fail "a ship whose only comments are excepted was refused"
+
+  printf 'kind=ship\nmode=local-only\nworktree=%s/missing\npstack_report=%s\n' "$dir" "$report" > "$dir/t2.meta"
+  printf '%s\n' "$principles" > "$report"
+  reason=$(pstack_gate ship "$dir/t2.meta")
+  rc=$?
+  [ "$rc" -eq 1 ] || fail "a ship whose diff cannot be inspected was exempted from the no-comments line"
+  assert_contains "$reason" "pstack:no-comments" "the uninspectable ship refusal did not name the no-comments line"
+  pass "the pstack report requires pstack:no-comments from a ship that changes more than prose, never a scout or a prose-only ship"
+}
+
+pstack_gate() {  # <kind> <meta>
+  fm_pstack_report_refusal "$1" 'done: ready' "$2"
+}
+
 test_pstack_meta_line_follows_the_brief_contract() {
   local dir out
   dir="$TMP_ROOT/pstack-meta"
@@ -758,6 +828,7 @@ EOF
 
 test_scout_done_is_not_gated
 test_pstack_report_gates_only_marked_ship_and_scout_done
+test_pstack_no_comments_line_gates_only_code_changing_ships
 test_pstack_meta_line_follows_the_brief_contract
 test_pstack_sensitive_path_globs
 test_unpushed_ship_done_is_refused
