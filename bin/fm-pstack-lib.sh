@@ -123,6 +123,7 @@ fm_pstack_scan_file() {  # <file> <ext> <added-line-numbers>
       for (i = 1; i <= nb; i++) {
         if (!(bl[i] in isadd) || doc) continue
         if (tolower(bt[i]) ~ /copyright|license|spdx|prettier-ignore/) continue
+        if (bt[i] ~ dir_re) continue
         if (bt[i] ~ /^(#|\/\/|\/\*+|\*)[ \t]*https?:\/\/[^ \t]+[ \t]*(\*\/)?$/) continue
         printf "%s:%d: %s\n", file, bl[i], bt[i]
       }
@@ -131,6 +132,10 @@ fm_pstack_scan_file() {  # <file> <ext> <added-line-numbers>
     BEGIN {
       n = split(added, a, " ")
       for (i = 1; i <= n; i++) isadd[a[i]] = 1
+      if (ext == "go") dir_re = "^//(go:|nolint|[ \t]*[+]build)"
+      else if (ext == "sh") dir_re = "^#[ \t]*shellcheck[ \t]+(disable|enable|source|shell)="
+      else if (ext == "py") dir_re = "^#[ \t]*(type:|noqa|pragma)"
+      else dir_re = "^(//[ \t]*(eslint-|@ts-)|/\\*+[ \t]*eslint-|///[ \t]*<reference)"
       exp_re = (ext == "go") ? "^(func (\\([^)]*\\) *)?[A-Z]|type [A-Z]|var [A-Z]|const [A-Z])" : "^(export |module\\.exports|exports\\.)"
     }
     {

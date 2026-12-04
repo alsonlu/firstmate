@@ -786,6 +786,42 @@ pstack:principle-laziness-protocol - c - c'
   pass "the pstack report requires pstack:no-comments from a ship that changes more than prose, never a scout or a prose-only ship"
 }
 
+test_pstack_comment_scan_passes_machine_read_directives() {
+  local dir out
+  dir="$TMP_ROOT/pstack-directives"
+  mkdir -p "$dir"
+  printf '%s\n' '//go:embed testdata/x.json' '//go:build linux' '//go:generate stringer -type=K' '//go:linkname a b' '//nolint:errcheck' '// +build linux' > "$dir/ok.go"
+  printf '%s\n' '# shellcheck disable=SC2086' 'echo hi' > "$dir/ok.sh"
+  printf '%s\n' 'x = 1  # not a full-line comment' '# type: ignore' '# noqa: E501' '# pragma: no cover' > "$dir/ok.py"
+  printf '%s\n' '// eslint-disable-next-line no-console' '// @ts-expect-error' '/// <reference types="node" />' '/* eslint-disable */' '// prettier-ignore' > "$dir/ok.ts"
+  out=$(fm_pstack_scan_file "$dir/ok.go" go "1 2 3 4 5 6")
+  [ -z "$out" ] || fail "a Go directive was flagged: $out"
+  out=$(fm_pstack_scan_file "$dir/ok.sh" sh "1 2")
+  [ -z "$out" ] || fail "a shellcheck directive was flagged: $out"
+  out=$(fm_pstack_scan_file "$dir/ok.py" py "1 2 3 4")
+  [ -z "$out" ] || fail "a Python directive was flagged: $out"
+  out=$(fm_pstack_scan_file "$dir/ok.ts" ts "1 2 3 4 5")
+  [ -z "$out" ] || fail "a TypeScript directive was flagged: $out"
+
+  printf '%s\n' '//go:embed a.json' '// go:embed is how this loads' 'var x int' > "$dir/mix.go"
+  printf '%s\n' '# shellcheck disable=SC2086' '# shellcheck is noisy here' > "$dir/mix.sh"
+  printf '%s\n' '# noqa' '# does the thing' > "$dir/mix.py"
+  printf '%s\n' '// @ts-ignore' '// eslint is noisy' > "$dir/mix.ts"
+  out=$(fm_pstack_scan_file "$dir/mix.go" go "1 2 3")
+  assert_contains "$out" "mix.go:2: // go:embed is how this loads" "a prose Go comment beside a directive was not flagged"
+  case "$out" in *"mix.go:1:"*) fail "the Go directive on line 1 was flagged: $out" ;; esac
+  out=$(fm_pstack_scan_file "$dir/mix.sh" sh "1 2")
+  assert_contains "$out" "mix.sh:2: # shellcheck is noisy here" "a prose shell comment beside a directive was not flagged"
+  case "$out" in *"mix.sh:1:"*) fail "the shellcheck directive was flagged: $out" ;; esac
+  out=$(fm_pstack_scan_file "$dir/mix.py" py "1 2")
+  assert_contains "$out" "mix.py:2: # does the thing" "a prose Python comment beside a directive was not flagged"
+  case "$out" in *"mix.py:1:"*) fail "the noqa directive was flagged: $out" ;; esac
+  out=$(fm_pstack_scan_file "$dir/mix.ts" ts "1 2")
+  assert_contains "$out" "mix.ts:2: // eslint is noisy" "a prose TypeScript comment beside a directive was not flagged"
+  case "$out" in *"mix.ts:1:"*) fail "the ts directive was flagged: $out" ;; esac
+  pass "the added-comment scan passes machine-read directives per language and still flags prose beside them"
+}
+
 pstack_gate() {  # <kind> <meta>
   fm_pstack_report_refusal "$1" 'done: ready' "$2"
 }
@@ -829,6 +865,7 @@ EOF
 test_scout_done_is_not_gated
 test_pstack_report_gates_only_marked_ship_and_scout_done
 test_pstack_no_comments_line_gates_only_code_changing_ships
+test_pstack_comment_scan_passes_machine_read_directives
 test_pstack_meta_line_follows_the_brief_contract
 test_pstack_sensitive_path_globs
 test_unpushed_ship_done_is_refused
