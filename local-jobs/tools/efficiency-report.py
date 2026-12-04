@@ -13,24 +13,17 @@ def where(proj):
 
 tok = collections.Counter()
 calls = collections.Counter()
-session_peak = {}
 for p in glob.glob(f'{HOME}/.claude/projects/*/*.jsonl'):
     if os.path.getmtime(p) < cut: continue
-    proj = os.path.basename(os.path.dirname(p))
-    peak = 0
+    w = where(os.path.basename(os.path.dirname(p)))
     for line in open(p, errors='ignore'):
         try: d = json.loads(line)
         except ValueError: continue
         m = d.get('message')
         if not isinstance(m, dict) or 'usage' not in m: continue
         u = m['usage']
-        model = m.get('model', '?')
-        fam = 'opus' if 'opus' in model else 'sonnet' if 'sonnet' in model else 'haiku' if 'haiku' in model else model
-        ctx = u.get('cache_read_input_tokens', 0) + u.get('cache_creation_input_tokens', 0) + u.get('input_tokens', 0)
-        tok[(where(proj), fam)] += ctx + u.get('output_tokens', 0)
-        calls[(where(proj), fam)] += 1
-        peak = max(peak, ctx)
-    if peak: session_peak[p] = (peak, proj)
+        tok[w] += sum(u.get(k, 0) for k in ('input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens', 'output_tokens'))
+        calls[w] += 1
 
 ev = []
 ledger = os.path.join(FM, 'state', 'fleet-ledger.jsonl')
@@ -54,16 +47,11 @@ for e in ev:
     if e['event'] == 'task.pr_ready' and t not in ready: ready[t] = e['ts']
 
 total = sum(tok.values()) or 1
-print(f'# Efficiency report, last {days} days ({time.strftime("%Y-%m-%d")})\n')
-print('## Tokens by where and model\n')
-print('| Where | Model | Tokens | Share | Calls |\n| --- | --- | --- | --- | --- |')
-for (w, f), v in tok.most_common():
-    print(f'| {w} | {f} | {v/1e6:.0f}M | {100*v/total:.0f}% | {calls[(w,f)]} |')
-print('\n## Largest contexts (peak tokens in one turn)\n')
-for p, (peak, proj) in sorted(session_peak.items(), key=lambda kv: -kv[1][0])[:10]:
-    print(f'- {peak/1e3:.0f}k - {where(proj)} - {proj[-60:]}')
-over = sum(1 for v in session_peak.values() if v[0] > 350000)
-print(f'\nSessions that passed 350k tokens: {over} of {len(session_peak)}')
+print(f'# Firstmate fleet, last {days} days ({time.strftime("%Y-%m-%d")})\n')
+print('## Tokens by where\n')
+print('| Where | Tokens | Share | Calls |\n| --- | --- | --- | --- |')
+for w, v in tok.most_common():
+    print(f'| {w} | {v/1e6:.0f}M | {100*v/total:.0f}% | {calls[w]} |')
 print('\n## Ship tasks by model\n')
 print('| Model | Tasks | Merged | Review decisions per task | Median hours to PR |\n| --- | --- | --- | --- | --- |')
 by = collections.defaultdict(list)
