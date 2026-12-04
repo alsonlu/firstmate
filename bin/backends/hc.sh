@@ -38,9 +38,6 @@
 #   - `hc send` always presses Enter after pasting. There is no paste without
 #     submit, so hc cannot type without submitting. `hc send --wait` reports
 #     the turn the send started natively, which is what send_text_submit reads.
-#   - hc reports one foreground process per terminal (`foreground` in
-#     `hc get`), not a process group; when that process is a launcher,
-#     agent_state also reads the rest of its process group from local `ps`.
 #   - hc has no event push this adapter consumes; supervision polls like tmux.
 #
 # Binary gate: FM_HC_BIN wins, else `herdr-core`, else `hc` (the release
@@ -444,24 +441,19 @@ fm_backend_hc_kill() {  # <target> [unused] [expected-label]
   return 1
 }
 
-# fm_backend_hc_agent_state: recovery-grade state (vocabulary owned by
-# bin/fm-backend.sh's fm_backend_agent_state). A structured not_found or a
-# finished terminal is `missing`: an hc terminal whose program ended can never
-# host the agent again, exactly like a closed tmux window. A live terminal is
-# classified from hc's foreground process through the shared classifier.
 fm_backend_hc_agent_state() {  # <target>
-  local json rc fields state name argv0 args pid class
+  local json rc fields state root name argv0 args pid
   fm_backend_hc_parse_target "${1:-}" || { printf 'unreadable'; return 0; }
   json=$(fm_backend_hc_get "$1")
   rc=$?
   if [ "$rc" -eq 3 ]; then printf 'missing'; return 0; fi
   [ "$rc" -eq 0 ] || { printf 'unreadable'; return 0; }
-  fields=$(printf '%s' "$json" | jq -r '[.state // "", .foreground.name // "", .foreground.argv[0] // "",
-    ((.foreground.argv // []) | join(" ")), (.foreground.pid // "" | tostring)] | @tsv' 2>/dev/null) || {
+  fields=$(printf '%s' "$json" | jq -r '[.state // "", (.pid // "" | tostring), .foreground.name // "",
+    .foreground.argv[0] // "", ((.foreground.argv // []) | join(" ")), (.foreground.pid // "" | tostring)] | @tsv' 2>/dev/null) || {
     printf 'unreadable'
     return 0
   }
-  IFS=$'\t' read -r state name argv0 args pid <<EOF
+  IFS=$'\t' read -r state root name argv0 args pid <<EOF
 $fields
 EOF
   case "$state" in
@@ -469,32 +461,36 @@ EOF
     live) ;;
     *) printf 'unreadable'; return 0 ;;
   esac
-  [ -n "$name$argv0" ] || { printf 'unreadable'; return 0; }
-  class=$(fm_agent_process_classify "$name" "$argv0" "$args" "$pid")
-  [ "$class" != agent ] || { printf 'alive'; return 0; }
-  # A launcher (a wrapper script, or a tool that runs the harness as a child)
-  # is what hc names as the foreground; the harness itself is another member
-  # of the same foreground process group, which is what tmux reads too. A shell
-  # wrapper waiting on the harness is such a launcher, so a shell is only dead
-  # once its group holds no harness.
-  fm_backend_hc_group_has_agent "$pid" && { printf 'alive'; return 0; }
-  [ "$class" != shell ] || { printf 'dead'; return 0; }
-  printf 'ambiguous'
+  if [ -n "$name$argv0" ] && [ "$(fm_agent_process_classify "$name" "$argv0" "$args" "$pid")" = agent ]; then
+    printf 'alive'
+    return 0
+  fi
+  fm_backend_hc_tty_foreground_state "$root"
 }
 
-# fm_backend_hc_group_has_agent: whether any other process in <pid>'s process
-# group classifies as a harness. Positive evidence only.
-fm_backend_hc_group_has_agent() {  # <pid>
-  local pid=$1 pgid member mpgid comm args
-  case "$pid" in ''|*[!0123456789]*) return 1 ;; esac
-  pgid=$(LC_ALL=C ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ') || return 1
-  [ -n "$pgid" ] || return 1
-  while read -r member mpgid comm; do
-    [ "$mpgid" = "$pgid" ] && [ "$member" != "$pid" ] || continue
-    args=$(LC_ALL=C ps -o args= -p "$member" 2>/dev/null) || continue
-    [ "$(fm_agent_process_classify "$comm" "${args%% *}" "$args" "$member")" = agent ] && return 0
+fm_backend_hc_tty_foreground_state() {  # <root-pid>
+  local root=$1 tty member pgid tpgid comm args seen=0 other=0
+  case "$root" in ''|*[!0123456789]*) printf 'unreadable'; return 0 ;; esac
+  tty=$(LC_ALL=C ps -o tty= -p "$root" 2>/dev/null | tr -d ' ')
+  case "$tty" in ''|'?'|'??') printf 'unreadable'; return 0 ;; esac
+  while read -r member pgid tpgid comm; do
+    [ -n "$comm" ] && [ "$pgid" = "$tpgid" ] || continue
+    seen=1
+    args=$(LC_ALL=C ps -o args= -p "$member" 2>/dev/null) || args=
+    args=${args#"${args%%[![:space:]]*}"}
+    case "$(fm_agent_process_classify "$comm" "${args%%[[:space:]]*}" "$args" "$member")" in
+      agent) printf 'alive'; return 0 ;;
+      shell) ;;
+      *) other=1 ;;
+    esac
   done <<EOF
-$(LC_ALL=C ps -A -o pid=,pgid=,comm= 2>/dev/null)
+$(LC_ALL=C ps -t "$tty" -o pid=,pgid=,tpgid=,comm= 2>/dev/null)
 EOF
-  return 1
+  if [ "$seen" -eq 0 ]; then
+    printf 'unreadable'
+  elif [ "$other" -eq 0 ]; then
+    printf 'dead'
+  else
+    printf 'ambiguous'
+  fi
 }

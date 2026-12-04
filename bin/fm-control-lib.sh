@@ -360,13 +360,6 @@ fm_control_backend_supports_key() {  # <backend> <key>
   fm_control_backend_capable "${1-}" keys "${2-}"
 }
 
-# Whether <backend> has a recovery-grade agent-state classifier (its
-# state-verified answer). tmux, herdr, rex, and t3code implement
-# fm_backend_agent_state; zellij, orca, cmux, and paseo report `unverified`,
-# and tern's `tern process` and hc's `hc get` classifiers answer for display
-# but are not promoted, so no reading of theirs can prove an agent stopped.
-# The control plane refuses a stop-proving verb there instead of reporting an
-# unprovable transition as success.
 fm_control_backend_state_verified() {  # <backend>
   fm_control_backend_capable "${1-}" state-verified
 }
@@ -486,6 +479,9 @@ fm_control_endpoint_absence_verdict() {  # <backend> <target> [meta]
         missing) printf 'gone\t' ;;
         *) printf 'unproven\tthe Rex server the task was created on could not be reached from here, or its block could not be classified' ;;
       esac
+      ;;
+    hc)
+      printf 'unproven\tan hc not_found cannot name the core that answered, because hc starts an empty core for a socket the caller'"'"'s XDG roots resolve differently, and a finished terminal has no reclaim path; close the task and dispatch a fresh one'
       ;;
     t3code)
       # A T3 `missing` is the server's own answer (an archived thread or an

@@ -100,7 +100,7 @@ An input, capture, or close that carries the task label refuses a terminal whose
 | Named key | `hc keys` |
 | Current path | `hc get`, the foreground process's `cwd` |
 | Busy state | `hc get`, native `status.state` (`working` is busy) |
-| Agent state | `hc get`, the foreground process and its process group, through the shared classifier |
+| Agent state | `hc get` for the terminal's state, root process, and foreground process, then the kernel's foreground process group on that root's tty from `ps`, through the shared classifier |
 | Close | `hc kill`, then `hc rm`, then `hc get` must answer not found |
 
 ## Limits
@@ -110,19 +110,27 @@ An input, capture, or close that carries the task label refuses a terminal whose
 - Submitting a message uses one bounded `hc send --wait`.
   A started turn or a still-working wait confirms it natively; otherwise the adapter falls back to the composer screen, with Enter retries only for a proven pending composer.
   A blocked terminal (exit 9) returns `unknown` without typing or retrying and is never forced.
-- hc reports one foreground process per terminal.
-  When that process is a launcher, the adapter also reads the rest of its process group from `ps`, which works only for terminals on the local machine.
-- Right after a terminal starts, `hc get` can report no foreground process yet, and agent state reads `unreadable` until the shell is up.
+- hc reports one foreground process per terminal, and on hc 0.1.23 that report lags the kernel by about 400ms after a launch.
+  A harness hc names is enough for `alive`; every other verdict comes from the kernel's foreground process group on the terminal's tty, so a stale shell report never reads `dead` over a running agent.
+  Only a group of nothing but shells reads `dead`, so a launcher whose harness runs outside the foreground group reads `ambiguous`.
+  The `ps` read works only for terminals on the local machine; a root process with no readable tty reads `unreadable`.
+- hc is state-verified: `bin/fm-control.sh` `exit` and `relaunch` act on its reading, and a relaunch reuses the recorded terminal.
+  A terminal hc reports not found or finished reads `missing`, and both verbs refuse it: a not found cannot name the core that answered, because `hc` starts an empty core for any socket the caller's XDG roots resolve, and Firstmate has no hc reclaim that would re-create the terminal.
+  Close such a task and dispatch a fresh one.
+- `exit` types the harness's exit command only into a composer proven empty, and `hc read` returns plain text, so a harness whose empty composer shows a placeholder is refused rather than typed into.
+  Claude Code launched by Firstmate draws no placeholder (prompt suggestions are off), so its exit is proven.
 - `--secondmate` spawns are refused.
-- A worker inherits `HC_SESSION`, `HC_TERMINAL_ID`, `HC_TERMINAL_SOCKET`, and `HC_SCOPE` from its terminal, and the `config/launch-env-allowlist` floor keeps them; whether a real harness then reports native status under Firstmate's launch is not verified.
+- A worker inherits `HC_SESSION`, `HC_TERMINAL_ID`, `HC_TERMINAL_SOCKET`, and `HC_SCOPE` from its terminal, and the `config/launch-env-allowlist` floor keeps them; Claude Code reports native status under Firstmate's launch ([`verification/runtime-backends.md`](verification/runtime-backends.md#control-plane-on-hc)); other harnesses are not verified.
 - Naming a Herdr.app space needs the app window and is not done.
   The `herdr.space`/`herdr.tab` label contract above is the app's documented bridge (its window projects labeled terminals as spaces/tabs and keeps unlabeled ones hidden), verified against a real window: [`verification/runtime-backends.md`](verification/runtime-backends.md#hc) records the live exercise.
 - hc has no event stream this adapter consumes; supervision polls like tmux.
 
 ## Tests
 
-`tests/fm-backend-hc.test.sh` pins the adapter against a fake `hc`.
+`tests/fm-backend-hc.test.sh` pins the adapter against a fake `hc`; its agent-state cases run real processes on real ttys from a private tmux server.
 `tests/fm-backend-hc-liveness-live-e2e.test.sh` is the default-on live guard: it launches every installed harness bare in a private core and requires `alive`.
+`tests/fm-control-hc-smoke.test.sh` runs `bin/fm-control.sh` interrupt, exit, and relaunch against the real binary with a compiled fake harness.
+`tests/fm-control-hc-claude-live-e2e.test.sh` is the opt-in live guard (`FM_HC_CONTROL_LIVE=1`) that does the same with a real Claude Code agent and spends model tokens.
 `tests/fm-backend-hc-smoke.test.sh` drives the real binary in an isolated lab; [`bin/fm-hc-lab.sh`](../bin/fm-hc-lab.sh) owns the isolation and metadata-tripwire contract, and [`tests/hc-test-safety.sh`](../tests/hc-test-safety.sh) owns guarded test teardown.
 `tests/fm-backend-hc-appdetect-smoke.test.sh` runs a real `bin/fm-spawn.sh` spawn in the same kind of lab for the app-terminal and explicit cases, and checks that a live app window never selects hc for a marker-less process and starts nothing for a session with no running core.
 The smokes skip when no resolved Core binary or `jq` is available; provisioning and teardown failures fail the test.

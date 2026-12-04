@@ -28,6 +28,7 @@ What follows is only what this fork adds or changes.
 - **Doorbell delivery is confirmed.** A steer's doorbell that stays unsubmitted in a worker's composer is re-submitted a bounded number of times, and a still-held one is marked so the watcher escalates it on its next poll.
 - **Quieter wakes.** A worker's own open decision, or a task with a live board listener, no longer re-alarms as stale on every pass. Stale alarms found in one sweep close a single watcher cycle. Open decisions already shown in full and unchanged fold into one count line on ordinary drains, with `--full-decisions` printing every one.
 - **Clearer refusal.** A held task refused at dispatch names the captain-hold answer step that releases it.
+- **hc workers can be stopped and relaunched.** On the hc backend that the Herdr app uses, `bin/fm-control.sh exit` and `relaunch` now work, so a worker whose context has grown large can be replaced by a fresh one in the same terminal and local copy. The agent-state reading checks the kernel's foreground process group on the terminal instead of trusting hc's own foreground report, which lags a launch by about 400ms. A terminal that hc no longer knows still refuses both verbs; [docs/hc-backend.md](docs/hc-backend.md) lists the limits.
 
 ## Speed and test tooling
 

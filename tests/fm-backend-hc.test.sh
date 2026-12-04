@@ -195,33 +195,82 @@ test_agent_state_classifies_foreground_and_absence() {
   write_terminal "$D" t1 live fm-a1 "$tag" 2.1.312 claude
   write_terminal "$D" t2 live fm-a1 "$tag" zsh /bin/zsh
   write_terminal "$D" t3 finished fm-a1 "$tag" "" ""
-  write_terminal "$D" t4 live fm-a1 "$tag" node node
   write_terminal "$D" t5 live fm-a1 "$tag" "" ""
   printf '1\n' > "$D/t6.exit"
   # shellcheck disable=SC2016 # the inner shell expands it
-  out=$(hc_shell 'for a in t1 t2 t3 t4 t5 t6 t7; do printf "%s=%s " $a "$(fm_backend_agent_state hc fmtest:$a)"; done')
-  assert_equals "$out" "t1=alive t2=dead t3=missing t4=ambiguous t5=unreadable t6=unreadable t7=missing " \
-    "agent_state over claude, shell, finished, other, no foreground, core error, not found"
+  out=$(hc_shell 'for a in t1 t2 t3 t5 t6 t7; do printf "%s=%s " $a "$(fm_backend_agent_state hc fmtest:$a)"; done')
+  assert_equals "$out" "t1=alive t2=unreadable t3=missing t5=unreadable t6=unreadable t7=missing " \
+    "agent_state over claude, a shell with no root process, finished, no foreground, core error, not found"
   pass "hc: agent_state maps foreground, finished, not_found and core errors onto the shared vocabulary"
 }
 
-test_agent_state_reads_a_shell_wrappers_group() {
-  local tag out wrapper
-  setup_case wrapper
+HC_TTY_SOCKET="fm-hc-tty-$$"
+hc_tty_cleanup() { tmux -L "$HC_TTY_SOCKET" kill-server >/dev/null 2>&1 || true; }
+trap hc_tty_cleanup EXIT
+
+tpgid_of() {  # <pid>
+  LC_ALL=C ps -o tpgid= -p "$1" 2>/dev/null | tr -d ' '
+}
+
+hc_tty_window() {  # <name> [command]
+  local name=$1 cmd=${2:-} pid tries=100
+  if tmux -L "$HC_TTY_SOCKET" has-session -t hc 2>/dev/null; then
+    tmux -L "$HC_TTY_SOCKET" new-window -d -t hc -n "$name" 'exec bash --noprofile --norc -i' || return 1
+  else
+    tmux -L "$HC_TTY_SOCKET" -f /dev/null new-session -d -s hc -n "$name" -x 120 -y 30 'exec bash --noprofile --norc -i' || return 1
+  fi
+  pid=$(tmux -L "$HC_TTY_SOCKET" display-message -p -t "hc:$name" '#{pane_pid}') || return 1
+  until [ "$(tpgid_of "$pid")" = "$pid" ]; do
+    tries=$((tries - 1)); [ "$tries" -gt 0 ] || return 1; sleep 0.05
+  done
+  if [ -n "$cmd" ]; then
+    tmux -L "$HC_TTY_SOCKET" send-keys -t "hc:$name" "$cmd" Enter || return 1
+    tries=100
+    until [ "$(tpgid_of "$pid")" != "$pid" ]; do
+      tries=$((tries - 1)); [ "$tries" -gt 0 ] || return 1; sleep 0.05
+    done
+  fi
+  printf '%s' "$pid"
+}
+
+with_root_pid() {  # <json-file> <pid>
+  jq --argjson p "$2" '.pid = $p' "$1" > "$1.tmp" && mv "$1.tmp" "$1"
+}
+
+test_agent_state_reads_the_kernel_foreground_group() {
+  local tag out standin root
+  command -v tmux >/dev/null 2>&1 || { pass "hc: skip kernel foreground cases (tmux not found)"; return 0; }
+  setup_case tty
   tag=$(hometag_of)
-  # A shell wrapper in its own process group, waiting on a harness child.
-  set -m
-  bash -c '(exec -a claude sleep 30); :' &
-  wrapper=$!
-  set +m
-  write_terminal "$D" t9 live fm-a1 "$tag" bash bash
-  jq --argjson p "$wrapper" '.foreground.pid = $p' "$D/t9.json" > "$D/t9.tmp" && mv "$D/t9.tmp" "$D/t9.json"
-  for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -g "$wrapper" -f '^claude' >/dev/null && break; sleep 0.1; done
-  out=$(hc_shell 'fm_backend_agent_state hc fmtest:t9')
-  kill -- "-$wrapper" 2>/dev/null || true
-  wait "$wrapper" 2>/dev/null || true
-  assert_equals "$out" alive "a shell wrapper running a harness child is alive"
-  pass "hc: agent_state reads a shell wrapper's process group before calling it dead"
+  standin=$(fm_agent_standin "$D/standin") || { pass "hc: skip kernel foreground cases (no stand-in binary)"; return 0; }
+  mkdir -p "$D/bin/claude"
+  ln -s "$standin" "$D/bin/claude/claude"
+
+  root=$(hc_tty_window idle) || fail "no idle shell came up on a real tty"
+  write_terminal "$D" t1 live fm-a1 "$tag" bash bash
+  with_root_pid "$D/t1.json" "$root"
+
+  root=$(hc_tty_window running "$D/bin/claude/claude 600") || fail "the agent stand-in never took the tty"
+  write_terminal "$D" t2 live fm-a1 "$tag" bash bash
+  with_root_pid "$D/t2.json" "$root"
+  [ "$(tpgid_of "$root")" != "$root" ] || fail "the running case must hold the tty while hc reports the shell"
+
+  root=$(hc_tty_window launcher "sh -c '$D/bin/claude/claude 600; :'") || fail "the launcher never took the tty"
+  write_terminal "$D" t3 live fm-a1 "$tag" sh sh
+  with_root_pid "$D/t3.json" "$root"
+
+  root=$(hc_tty_window other "sleep 600") || fail "the non-agent program never took the tty"
+  write_terminal "$D" t4 live fm-a1 "$tag" bash bash
+  with_root_pid "$D/t4.json" "$root"
+
+  write_terminal "$D" t5 live fm-a1 "$tag" bash bash
+  with_root_pid "$D/t5.json" 999999
+
+  # shellcheck disable=SC2016 # the inner shell expands it
+  out=$(hc_shell 'for a in t1 t2 t3 t4 t5; do printf "%s=%s " $a "$(fm_backend_agent_state hc fmtest:$a)"; done')
+  assert_equals "$out" "t1=dead t2=alive t3=alive t4=ambiguous t5=unreadable " \
+    "agent_state over an idle shell, an agent behind a stale shell reading, a launcher, another program, and a gone root"
+  pass "hc: agent_state judges the kernel's foreground group, never hc's stale foreground alone"
 }
 
 test_kill_proves_the_terminal_is_gone() {
@@ -369,7 +418,7 @@ fm_test_run \
   test_invalid_session_never_reaches_hc \
   test_inherited_socket_never_overrides_the_session \
   test_agent_state_classifies_foreground_and_absence \
-  test_agent_state_reads_a_shell_wrappers_group \
+  test_agent_state_reads_the_kernel_foreground_group \
   test_kill_proves_the_terminal_is_gone \
   test_kill_refuses_another_tasks_terminal \
   test_capture_and_current_path_read_the_recorded_terminal \

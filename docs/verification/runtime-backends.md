@@ -3945,8 +3945,51 @@ Real Herdr.app exercise on 2026-11-02: the official herdr-app 0.1.11 bundle (sha
 
 `bin/fm-supervisor-target-lib.sh` now resolves `$HC_TERMINAL_ID`+`$HC_TERMINAL_SOCKET` to `<session>:<address>`/`hc`; `bin/fm-supervise-daemon.sh` still supports only `tmux herdr rex t3code` and refuses the resolved backend loudly.
 
+### Control plane on hc
+
+Measured on 2026-12-04 with `hc 0.1.23` on macOS 26.7.3 (Darwin 25.6.0, `/bin/bash` 3.2.57) and Claude Code 2.1.301, inside `bin/fm-hc-lab.sh` sessions only.
+
+| Probe | Result |
+| --- | --- |
+| `hc send <t> -- '<stand-in claude> 300'`, then `hc get --json <t>` and `ps -o tpgid= -p <root pid>` read together in a loop | For the first four reads (about 400ms) `hc get` reported `foreground.name` `bash` while the kernel's tty foreground group was already the stand-in's; from the fifth read both named the stand-in. hc's foreground lags the kernel, so `fm_backend_hc_agent_state` reads `dead` only from the kernel's foreground group. |
+| `hc get --json <t>` on a live terminal | Carries `pid`, the terminal's root process (the login shell), alongside `foreground`; the adapter reads that root's tty with `ps -o tty=`. |
+| `fm-hc-lab.sh stop <session>` with a stand-in agent running, including one started after `trap '' HUP` | Every terminal process exited. After the next contact restarted the core, `hc get t1` answered `state: finished`, `reason: server_stop`, `signal: 1`, and a new terminal got `t3` after `t1` and `t2`: addresses are not reused across a restart. |
+| `hc read --lines 0` of Claude Code started without a usable login | The empty composer showed `❯ Try "fix lint errors"`, which a plain read cannot tell from typed text, so the composer read `unknown` and `exit` would refuse. Signed in and with prompt suggestions off, as `bin/fm-spawn.sh` launches it, the composer row was a bare `❯` that reads `empty`, before and after a turn. |
+
+`tests/fm-control-hc-smoke.test.sh` drives `bin/fm-control.sh` with a compiled fake harness named `claude` (it draws an empty composer, turns off echo, and exits on `/exit`):
+
+```text
+ok - real hc: exit on a shell with no agent is idempotent success
+ok - real hc: relaunch adopts the same terminal and republishes its hc identity
+ok - real hc: interrupt delivers the harness's key and proves the agent survived it
+ok - real hc: exit types the exit command and proves the agent stopped
+ok - real hc: relaunch replaces a live agent in the same terminal
+ok - real hc: a removed terminal refuses exit and relaunch rather than claiming the agent gone
+FM_TEST_COMPLETE
+```
+
+`FM_HC_CONTROL_LIVE=1 bash tests/fm-control-hc-claude-live-e2e.test.sh` does the same with a real Claude Code agent on `--model haiku`, signed in through the operator's own provider selection; the first launch must answer its one-line instructions with `READY`, and each relaunch registers folder trust for the scratch worktree in the operator's `~/.claude.json`, as every real spawn does:
+
+```text
+relaunched hclive harness=claude from=claude model=haiku effort=default backend=hc endpoint=fm-hclab-claudectl-28755-32748:t1 worktree=<scratch>/wt
+ok - hc live: relaunch launched a real Claude into the task shell
+interrupt-delivered hclive harness=claude backend=hc verified=agent-alive cancel=unconfirmed
+ok - hc live: interrupt reached a real Claude and it stayed alive
+stopped hclive harness=claude backend=hc endpoint=fm-hclab-claudectl-28755-32748:t1 worktree=<scratch>/wt
+ok - hc live: exit stopped a real Claude and kept its terminal
+relaunched hclive harness=claude from=claude model=haiku effort=default backend=hc endpoint=fm-hclab-claudectl-28755-32748:t1 worktree=<scratch>/wt
+relaunched hclive harness=claude from=claude model=haiku effort=default backend=hc endpoint=fm-hclab-claudectl-28755-32748:t1 worktree=<scratch>/wt
+ok - hc live: relaunch replaced a running Claude in the same terminal
+stopped hclive harness=claude backend=hc endpoint=fm-hclab-claudectl-28755-32748:t1 worktree=<scratch>/wt
+FM_TEST_COMPLETE
+```
+
+Both runs above passed teardown's fleet-state tripwire.
+Earlier runs of the same scripts on this host ended with `FLEET-STATE TRIPWIRE FAILED`, naming `~/.local/state/herdr-core/default/terminals.json` and `docs.json` of the operator's live `default` core, which was running this fleet's own workers.
+With no lab running, two `stat` reads of `terminals.json` 20 seconds apart already differed (`1796409038 23730`, then `1796409047 23738`), so on a host with a busy `default` core the tripwire can report the fleet's own churn; every lab call pins `FM_HC_SOCKET` and the lab's `HC_SESSION`.
+
 ### Not verified
 
-- A spawn with a real harness rather than the stand-in.
+- A fresh spawn with a real harness rather than the stand-in; the hc control-plane run above launched real Claude Code only through `bin/fm-spawn.sh --relaunch`.
 - `send --wait`'s `started`/`working` proof against a real status-reporting harness; the lab run covered a non-reporting shell, whose verdict falls to the composer screen.
-- Native `status.state` reported by a real harness launched through `bin/fm-spawn.sh`.
+- Native `status.state` reported by a real harness other than Claude Code launched through `bin/fm-spawn.sh`; the hc control-plane run above read Claude Code's `idle` there.
