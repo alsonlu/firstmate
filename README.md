@@ -35,6 +35,25 @@ What follows is only what this fork adds or changes.
 - **Cheaper `--changed` test selection.** `bin/fm-test-run.sh --changed` scans the suite once per name, which cuts a shared-library change from minutes to seconds on macOS. Its default base is local `main` when that descends from upstream's, so a fork's own commits are not charged to every branch.
 - **Hermetic test fixtures.** Fixture repositories ignore a worker's inherited git hooks path, which had added 25-30% to some suites. A few fork-only coverage hints and one mock fix keep the existing guards green.
 
+## Scheduled jobs
+
+The captain's recurring jobs are tracked in `local-jobs/` so a rebuilt home gets them back.
+Each one is a home-local watcher check that prints a single wake line when it is due and nothing otherwise.
+
+- **backlog-pr-sync** - once a day, names open backlog items whose PR has merged or closed so firstmate syncs them.
+- **context-watch** - on every watcher pass, flags a worker whose context passed 350k tokens at hand-back, or a scout that compacted twice since its last hand-back.
+- **sb-daily-sync** - daily after 08:00 local, wakes firstmate to run `/sb-sync` across the second-brain projects.
+- **weekly-efficiency** - Fridays after 14:00 local, or later that week if missed, wakes firstmate to run `data/tools/efficiency-report.py` and `/stow`; the tool ships in `local-jobs/tools/`.
+- **cf-access** - runs `bin/fm-cf-access-preflight.sh check` so a Cloudflare Access sign-in about to lapse wakes firstmate.
+- **contributions** - runs `bin/fm-contributions.sh poll` for the contribution watcher.
+
+Run `local-jobs/install.sh` from the home's checkout to copy the checks into `state/` and register each with `bin/fm-check-register.sh`.
+It also copies the efficiency tool into `data/tools/`.
+Set `FM_HOME` to install into a different home.
+Re-running changes nothing once the copies match.
+A differing existing copy is left alone and reported, and `--force` overwrites it.
+Stamp files such as `.sb-daily-sync-done` and `.weekly-efficiency-done` are runtime records and stay out of the repository.
+
 ## Staying current with upstream
 
 The fork's commits sit on top of upstream's `main`. `origin` points at upstream and `personal` at this fork; a sync fetches `origin` and replays the fork's commits on the new tip.
