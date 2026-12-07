@@ -42,7 +42,7 @@ The captain's recurring jobs are tracked in `local-jobs/` so a rebuilt home gets
 Each one is a home-local watcher check that prints a single wake line when it is due and nothing otherwise.
 
 - **backlog-pr-sync** - once a day, names open backlog items whose PR has merged or closed so firstmate syncs them.
-- **context-watch** - on every watcher pass, flags a worker whose context passed 350k tokens at hand-back, or a scout that compacted twice since its last hand-back.
+- **context-watch** - on every watcher pass, flags a worker whose context passed 250k tokens at hand-back, or a scout that compacted twice since its last hand-back.
 - **sb-daily-sync** - daily after 08:00 local, wakes firstmate to run `/sb-sync` across the second-brain projects.
 - **weekly-efficiency** - Fridays after 14:00 local, or later that week if missed, wakes firstmate to run the `/weekly-review` plugin from `pelotoncycle/claude-weekly-review` (efficiency, correctness, lessons), append the firstmate-only section from `data/tools/efficiency-report.py` (per-model ship table, most review rounds, workers / validation pipeline / main token split) to one report at `data/efficiency/<week>.md`, then run `/stow`. If the plugin is missing the wake line says to install it with the README's two commands. The tool ships in `local-jobs/tools/`.
 - **cf-access** - runs `bin/fm-cf-access-preflight.sh check` so a Cloudflare Access sign-in about to lapse wakes firstmate.

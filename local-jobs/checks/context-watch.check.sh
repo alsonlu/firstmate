@@ -4,7 +4,7 @@ STATE=$(cd "$(dirname "$0")" && pwd)
 TALLY="$STATE/.context-watch"
 mkdir -p "$TALLY" 2>/dev/null || exit 0
 THRESHOLD=2
-CEILING=${FM_CONTEXT_WATCH_CEILING:-350000}
+CEILING=${FM_CONTEXT_WATCH_CEILING:-250000}
 out=""
 for meta in "$STATE"/*.meta; do
   [ -f "$meta" ] || continue
