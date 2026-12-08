@@ -1,8 +1,45 @@
 # firstmate (personal fork)
 
-This is a personal fork of [Firstmate](https://github.com/kunchenguid/firstmate). For what Firstmate is, how to install it and how to use it, read the upstream README; everything it describes still applies here.
+This is a personal fork of [Firstmate](https://github.com/kunchenguid/firstmate) by Kun Chen, published under the same MIT license. Firstmate is a supervisor agent that dispatches and watches a fleet of coding workers across your projects. Everything the [upstream README](https://github.com/kunchenguid/firstmate#readme) describes still applies here.
 
-What follows is only what this fork adds or changes.
+The fork also ships two companion projects, [second-brain](https://github.com/alsonlu/second-brain) and [Chartroom](https://github.com/alsonlu/chartroom). Both are optional, and firstmate runs without them.
+
+## Install
+
+Firstmate has no app to install. The cloned repository is the whole program: `AGENTS.md`, the bundled skills, and the helper scripts that your coding agent follows.
+
+### Requirements
+
+- A supported agent harness, such as Claude Code, Grok or Pi. The upstream README lists every verified harness and its setup.
+- Git, and the GitHub CLI signed in with `gh auth login`.
+- `tmux`, the reference runtime backend. Firstmate can also run on other backends, which the upstream docs describe.
+
+On first launch, firstmate checks which other tools it needs and asks before it installs or upgrades anything.
+
+### Clone and launch
+
+```sh
+gh auth login
+git clone https://github.com/alsonlu/firstmate
+cd firstmate
+claude
+```
+
+Replace `claude` with your harness's launch command. Grok needs `grok --trust` once per clone so the project hooks load. Upstream's [Quick Start](https://github.com/kunchenguid/firstmate#install-and-launch) gives the launch command for each harness.
+
+Then tell firstmate what to build, in plain words, for example "clone my repo and add a retry to the upload function". It checks its toolchain, clones the project under `projects/`, and starts isolated workers.
+
+### Optional companions
+
+- **Scheduled checks.** Run `local-jobs/install.sh` from the clone. It is described under Scheduled jobs below.
+- **second-brain.** A small local notebook of what is true about your work, which firstmate reads for the portfolio tag on each task. Clone [second-brain](https://github.com/alsonlu/second-brain) and run its `scripts/sb-install.sh`. It links six skills into `~/.claude/skills/`, adds one session-start hook, and creates an empty store. Its README lists exactly what the installer touches and how to remove it.
+- **Chartroom.** A local web board at `http://127.0.0.1:4391/` that shows where each firstmate task stands. Clone [Chartroom](https://github.com/alsonlu/chartroom) and run `bin/chartroom serve`. It reads your firstmate home and, when present, the second-brain store, and it needs Python 3.9 or later.
+
+Install second-brain first if you want both, because Chartroom groups work by the second-brain portfolio.
+
+## What this fork changes
+
+What follows is only what this fork adds or changes relative to upstream.
 
 ## Worker briefs and delivery gates
 
