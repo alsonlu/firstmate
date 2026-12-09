@@ -39,6 +39,46 @@ Install second-brain first if you want both, because Chartroom groups work by th
 
 To set up both in one step, run `local-jobs/setup-companions.sh` from the clone. It clones second-brain and Chartroom next to this clone, runs second-brain's installer, and prints the command that starts Chartroom. It needs `git`, `jq`, Python 3.9 or later, and a git name and email (`git config --global user.name` and `user.email`), and it stops with the missing item named if any is absent. Run it with `--dry-run` to see what it would do, or `--no-chartroom` to set up second-brain alone. Running it again changes nothing. Each companion also installs on its own, and second-brain works in plain Claude Code without firstmate.
 
+### Your first hour
+
+Once firstmate is running, you talk to it in plain words and it hands the work to helpers. You never need its commands.
+
+**What to say first**
+
+1. Name a project and one small job: "Clone github.com/you/yourrepo and add a retry to the upload function." Firstmate registers the project, then starts a helper in its own copy of the code, so your working folder stays untouched.
+2. Ask "what's in flight?" at any time. Firstmate answers from its records, not from memory.
+3. Say "stop" or "change the plan" in the same chat if you change your mind. Firstmate passes it on to the helper.
+
+Firstmate never merges a pull request without your word, and it asks before it installs anything.
+
+**What a task looks like on the Chartroom board**
+
+Open http://127.0.0.1:4391/ after starting Chartroom. Each task is one card in a row for its project. The card shows a track of stages, with the stage it is at lit up and the stages ahead greyed out. The colour says who acts next: the helper, firstmate, or you. Below the track is a line saying what happens next, and what the helper last said.
+
+Cards sit in one of five columns:
+
+| Column | What it means |
+| --- | --- |
+| Needs the captain | Waiting for your answer or a login. Look here first. |
+| Working | A helper is writing or testing. Nothing for you to do. |
+| In review · checks | A pull request is open and automated checks are running. |
+| Ready to merge | The work is done and waiting for your word. |
+| Done | Merged or landed. |
+
+The Now tab shows the cards that need you at the top. The page refreshes every few seconds, and on a Mac a desktop notification fires when something new needs you.
+
+**How to answer a question**
+
+A card that needs you shows a badge such as Merge call, Worker failed or Login needed, with the question under it. Reply to firstmate in the chat in plain words, such as "yes, go with option B" or "merge it". Firstmate passes your answer to the helper and the card moves on. If your board shows an Answer or Merge button under the card, you can use that instead. It sends the same words to firstmate.
+
+**How to read a status**
+
+- A helper line such as "working" or "done" is what the helper last reported. The card's stage comes from firstmate's records, so trust the stage if the two differ.
+- "Blocked" means the helper is stuck and firstmate is already working on it. You only hear about it if it needs you.
+- "Done, ready in branch" or "PR ready" means the work is finished and the next move is yours: say "merge it" or ask for changes.
+- A card with no movement for a long time is worth a question: "what is the helper on?"
+- The Close button on a card asks firstmate to close that task. It does not delete anything.
+
 ## What this fork changes
 
 What follows is only what this fork adds or changes relative to upstream.
