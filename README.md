@@ -37,6 +37,8 @@ Then tell firstmate what to build, in plain words, for example "clone my repo an
 
 Install second-brain first if you want both, because Chartroom groups work by the second-brain portfolio.
 
+To set up both in one step, run `local-jobs/setup-companions.sh` from the clone. It clones second-brain and Chartroom next to this clone, runs second-brain's installer, and prints the command that starts Chartroom. It needs `git`, `jq`, Python 3.9 or later, and a git name and email (`git config --global user.name` and `user.email`), and it stops with the missing item named if any is absent. Run it with `--dry-run` to see what it would do, or `--no-chartroom` to set up second-brain alone. Running it again changes nothing. Each companion also installs on its own, and second-brain works in plain Claude Code without firstmate.
+
 ## What this fork changes
 
 What follows is only what this fork adds or changes relative to upstream.
