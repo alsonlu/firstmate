@@ -1730,7 +1730,7 @@ families_for_changed_path() {
     tests/*)
       printf '%s\n' "__unmapped__:$path"
       ;;
-    README.md|LICENSE|.agents/skills/*/LICENSE|assets/*|docs/*|.gitignore)
+    README.md|FORK.md|local-jobs/*|LICENSE|.agents/skills/*/LICENSE|assets/*|docs/*|.gitignore)
       ;;
     *)
       if [ -e "$path" ]; then
