@@ -411,9 +411,7 @@ fm_task_inbox_doorbell_line() {  # <record-path>
 # positively identify (that classifier is advisory here by design).
 # A pending composer holding exactly our own doorbell line is a previous ring
 # whose Enter never landed, so on an agent not reported busy it is submitted
-# rather than skipped; skipping it would block every later ring. "Busy" there
-# needs a native busy verdict that the recorded task's shared classifier does
-# not overrule (fm_task_inbox_ring_busy).
+# rather than skipped; skipping it would block every later ring.
 # Both paths end in fm_task_inbox_confirm_submitted: a doorbell still held
 # exactly in the composer gets bounded Enter-only retries, and one still held
 # after them writes the .held marker and returns 4, so the next watcher poll
