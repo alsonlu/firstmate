@@ -3477,9 +3477,10 @@ test_relaunch_refusal_keeps_the_plain_message_for_a_blocked_item() {
   dir=$(new_case blocked-plain rl43)
   add_ship_task "$dir" rl43 claude
   seed_backlog "$dir" rl43 in_flight
-  tasks-axi add rl43-dep "dependency" --kind ship --file "$dir/home/data/backlog.md" >/dev/null 2>&1 &&
-    tasks-axi block rl43 --by rl43-dep --file "$dir/home/data/backlog.md" >/dev/null 2>&1 \
-    || fail "could not block the fixture item"
+  if ! { tasks-axi add rl43-dep "dependency" --kind ship --file "$dir/home/data/backlog.md" >/dev/null 2>&1 &&
+    tasks-axi block rl43 --by rl43-dep --file "$dir/home/data/backlog.md" >/dev/null 2>&1; }; then
+    fail "could not block the fixture item"
+  fi
 
   out=$(run_control "$dir" rl43 relaunch --note "retry" 2>&1) || rc=$?
   [ "$rc" -ne 0 ] || fail "a relaunch of a blocked item should be refused"$'\n'"$out"
