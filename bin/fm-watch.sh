@@ -4505,6 +4505,7 @@ resurface_after_downtime() {
     fi
     [ "$FM_RECOVERY_MARKER_ACTION" = recover ] || return 0
     [ "$FM_RECOVERY_MARKER_QUEUED" = 1 ] || return 0
+    rm -f "$(fm_open_decisions_baseline "$STATE" main)"
     wake "check: rearm-resurface"
   fi
   if [ "$WATCHER_RECOVERY_PENDING" -ne 1 ]; then
@@ -4514,6 +4515,7 @@ resurface_after_downtime() {
     fi
     [ "$FM_RECOVERY_MARKER_ACTION" = recover ] || return 0
   fi
+  rm -f "$(fm_open_decisions_baseline "$STATE" main)"
   wake "check: rearm-resurface"
 }
 

@@ -2802,6 +2802,10 @@ fm_autoarm_release_abandoned() {  # <state-dir> [grace]
   return 1
 }
 
+fm_open_decisions_baseline() {  # <state-dir> <actor>
+  printf '%s/.open-decisions-presented.%s' "$1" "$2"
+}
+
 fm_wake_clean_field() {
   LC_ALL=C tr '\t\r\n' '   '
 }
