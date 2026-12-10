@@ -30,7 +30,7 @@
 #   fm-captain-hold.sh bind <source-id> [<legacy-origin> | --any-origin]
 #   fm-captain-hold.sh unbind <source-id>
 #   fm-captain-hold.sh binding <source-id>
-#   fm-captain-hold.sh complete <origin-id> (--none | <task-id>...)
+#   fm-captain-hold.sh complete <origin-id> (--none | <task-id>...) [--clear-origin-hold]
 #   fm-captain-hold.sh verify <origin-id>
 #   fm-captain-hold.sh open <task-id> [--identity] [--distinguish-absent]
 #   fm-captain-hold.sh diverged
@@ -173,6 +173,11 @@
 # `captain-held [key=...]` status close naming the inventory. Later review
 # passes may add ids. A post-teardown visual review can complete against the
 # surviving report and tasks without recreating task state.
+# A captain hold on the origin itself is a second card for a call the
+# inventory carries, but it is also how a gated ship waits on its merge call,
+# so `complete` never lifts it unasked. `--clear-origin-hold` requires an
+# inventory task held with `--origin` for this origin, and after attesting it
+# lifts the origin's captain hold and closes its parent-channel decision.
 # `verify` is read-only and is called by scout teardown, so teardown cannot
 # erase a source before this gate has succeeded: every recorded inventory
 # entry must still satisfy the same durability and origin checks as `complete`,
@@ -986,12 +991,25 @@ restore_hold_body() {  # <task-id> <shown-original-body>
   rm -f -- "$tmp"
 }
 
+probed_row_is_captain_call() {
+  [ "${FM_BACKLOG_ROW_STATE%% *}" != "done" ] && [ "$FM_BACKLOG_ROW_HOLD_KIND" = captain ]
+}
+
+task_held_for_captain() {
+  local id=$1 data
+  data=$(fm_backlog_data_absolute "$DATA") || fail "data directory cannot be resolved: $DATA"
+  fm_backlog_row_probe "$data" "$id" && probed_row_is_captain_call
+}
+
 refuse_self_inventory() {
-  local origin=$1 entry=$2 meta="$STATE/$1.meta"
-  if list_has_key "$(meta_value "$meta" decision_keys)" "$entry"; then
-    fail "origin $origin cannot be its own captain-call inventory entry; historical decision_keys in $meta still contains $entry; hold a separate captain task with --origin $origin, replace only $entry in the final decision_keys= line with that task id while preserving all other entries, then re-run complete $origin <task-id>"
+  local origin=$1 entry=$2 meta="$STATE/$1.meta" stray=''
+  if task_held_for_captain "$origin"; then
+    stray="; $origin is itself held for the captain, a second card for this call, so finish with complete $origin <task-id> --clear-origin-hold"
   fi
-  fail "origin $origin cannot be its own captain-call inventory entry; hold a separate captain task for the call and list that task"
+  if list_has_key "$(meta_value "$meta" decision_keys)" "$entry"; then
+    fail "origin $origin cannot be its own captain-call inventory entry; historical decision_keys in $meta still contains $entry; hold a separate captain task with --origin $origin, replace only $entry in the final decision_keys= line with that task id while preserving all other entries, then re-run complete $origin <task-id>$stray"
+  fi
+  fail "origin $origin cannot be its own captain-call inventory entry; hold a separate captain task with --origin $origin for the call and list that task$stray"
 }
 
 # --- Done-archive reads on the markdown backend -----------------------------
@@ -2202,10 +2220,15 @@ reconcile_note() {
 
 command_complete() {
   local origin=${1:-} meta previous='' supplied='' keys='' entry key status_file open has_meta=0 transfer_rc transfers=() resolved
-  local resolved_how attested_by_prefix='' origin_state unrecorded_origin='' tmp
+  local resolved_how attested_by_prefix='' origin_state unrecorded_origin='' tmp clear_origin=0 held_for_origin=0 arg args=()
   [ "$#" -ge 2 ] || { usage >&2; exit 2; }
   validate_slug origin-id "$origin"
   shift
+  for arg in "$@"; do
+    if [ "$arg" = --clear-origin-hold ]; then clear_origin=1; else args+=("$arg"); fi
+  done
+  set -- "${args[@]+"${args[@]}"}"
+  [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   meta="$STATE/$origin.meta"
   [ -f "$meta" ] && has_meta=1
   if [ "$has_meta" = 1 ]; then
@@ -2240,6 +2263,8 @@ command_complete() {
       resolved=${resolved%% *}
       if [ "$origin_state" = unrecorded ]; then
         unrecorded_origin="${unrecorded_origin}${unrecorded_origin:+ }$resolved"
+      else
+        held_for_origin=1
       fi
       if [ "$resolved_how" = migrated-prefix ]; then
         attested_by_prefix="${attested_by_prefix}${attested_by_prefix:+ }$entry=$resolved"
@@ -2253,6 +2278,9 @@ EOF
   open=$(status_open_decisions "$status_file")
   if [ -n "$open" ] && [ -z "$keys" ]; then
     fail "origin $origin still has open captain decisions in its status stream; hold a captain task for what remains, or answer them, before attesting --none"
+  fi
+  if [ "$clear_origin" = 1 ] && [ "$held_for_origin" = 0 ]; then
+    fail "--clear-origin-hold needs the inventory to list a task held with --origin $origin, so the call keeps its card; hold one first"
   fi
 
   if [ "$has_meta" = 1 ]; then
@@ -2295,6 +2323,27 @@ EOF
   printf 'complete: %s captain-call inventory reviewed%s%s%s\n' "$origin" "${keys:+ ($keys)}" \
     "${attested_by_prefix:+ [attested through the configured prefix: $attested_by_prefix]}" \
     "${unrecorded_origin:+ [no recorded origin on: $unrecorded_origin; not checked against $origin]}"
+  if [ "$clear_origin" = 1 ]; then
+    clear_origin_hold "$origin" "$keys"
+  elif task_held_for_captain "$origin"; then
+    printf 'fm-captain-hold: origin %s is itself held for the captain; if that hold carries a call this inventory lists, re-run complete with --clear-origin-hold so the call shows one card\n' "$origin" >&2
+  fi
+}
+
+clear_origin_hold() {
+  local id=$1 keys=$2 show occurrence
+  acquire_task_control_lock "$id"
+  if task_held_for_captain "$id"; then
+    task_show_or_fail "$id" "origin $id disappeared before its captain hold was cleared"
+    occurrence=$(( $(resolution_record_count "$(show_field "$show" body)") + 1 ))
+    publish_parent_hold "$id" "$occurrence" resolved "moved to $keys"
+    [ "$PARENT_HOLD_PUBLISHED" = 1 ] || fail "could not publish the cleared origin hold for $id"
+    tasks_axi unhold "$id" >/dev/null || fail "could not lift the captain hold on origin $id"
+    printf 'cleared: origin %s captain hold, carried by %s\n' "$id" "$keys"
+  elif [ "$FM_BACKLOG_ROW_RESULT" = error ]; then
+    fail "could not read origin $id to clear its captain hold: $FM_BACKLOG_ROW_ERROR"
+  fi
+  release_task_control_lock
 }
 
 command_verify() {
@@ -2454,7 +2503,7 @@ EOF
 # printed to stderr, because a mechanical closer must never read "cannot tell"
 # as permission to close.
 command_open() {  # <task-id> [--identity] [--distinguish-absent]
-  local id='' identity=0 distinguish_absent=0 data state root file backend show shown_body
+  local id='' identity=0 distinguish_absent=0 data root file backend show shown_body
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --identity) identity=1 ;;
@@ -2494,8 +2543,7 @@ command_open() {  # <task-id> [--identity] [--distinguish-absent]
   fi
   fm_tasks_axi_compatible || { printf 'fm-captain-hold: compatible tasks-axi is required\n' >&2; exit 2; }
   if fm_backlog_row_probe "$data" "$id"; then
-    state=${FM_BACKLOG_ROW_STATE%% *}
-    if [ "$state" != "done" ] && [ "$FM_BACKLOG_ROW_HOLD_KIND" = captain ]; then
+    if probed_row_is_captain_call; then
       if [ "$identity" -eq 1 ]; then
         task_show "$id" || {
           printf 'fm-captain-hold: captain call %s is open but its record could not be read\n' "$id" >&2

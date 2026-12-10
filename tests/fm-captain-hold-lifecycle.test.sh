@@ -2792,6 +2792,171 @@ SH
   pass "marked hold reasons round-trip through public reads, fleet, startup, and return without changing other fields"
 }
 
+captain_cards() {
+  run_bearings "$1" | jq -r '[.decisions_open[] | select(.verb == "captain-hold") | .id] | sort | join(",")'
+}
+
+test_stray_origin_hold_is_offered_and_cleared() {
+  local home id call out
+  home=$(make_home stray-origin-hold)
+  id=sample-question-review
+  call=sample-question-review-calls
+  mkdir -p "$home/data/$id"
+  tasks_in "$home" add "$id" "Investigate the sample question" --kind scout --repo sample --start >/dev/null \
+    || fail "could not create the investigation fixture"
+  write_origin_meta "$home" "$id"
+  printf 'needs-decision [at=1] [key=questions-1]: questions file=%s/data/%s/questions-1.md\n' \
+    "$home" "$id" > "$home/state/$id.status"
+
+  run_captain "$home" hold "$id" --reason "captain must answer the question round" >/dev/null \
+    || fail "holding the origin itself was refused"
+  if run_captain "$home" complete "$id" "$id" >/dev/null 2> "$home/self.err"; then
+    fail "complete accepted the origin as its own inventory"
+  fi
+  assert_grep "is itself held for the captain" "$home/self.err" \
+    "the refusal did not name the stray hold on the origin"
+  assert_grep "complete $id <task-id> --clear-origin-hold" "$home/self.err" \
+    "the refusal did not offer to clear the stray hold"
+
+  run_captain "$home" hold "$call" --title "Answer the sample question round" \
+    --reason "captain must answer the question round" --repo sample --origin "$id" >/dev/null \
+    || fail "could not hold the separate call task"
+  run_captain "$home" complete "$id" "$call" >/dev/null 2> "$home/plain.err" \
+    || fail "complete refused a separate call task: $(cat "$home/plain.err")"
+  assert_grep "--clear-origin-hold" "$home/plain.err" \
+    "complete left the origin held for the captain without saying so"
+  assert_equals "$id,$call" "$(captain_cards "$home")" \
+    "the fixture did not reproduce the duplicate card"
+
+  run_captain "$home" complete "$id" "$call" --clear-origin-hold >/dev/null 2> "$home/clear.err" \
+    || fail "complete could not clear the stray origin hold: $(cat "$home/clear.err")"
+  assert_equals "$call" "$(captain_cards "$home")" \
+    "clearing the stray origin hold did not leave one card for the call"
+  if run_captain "$home" open "$id"; then
+    fail "the origin is still an open captain call"
+  fi
+  run_captain "$home" open "$call" || fail "clearing the origin hold also cleared the call"
+  out=$(tasks_in "$home" show "$id" --full)
+  assert_contains "$out" "state: in_flight" "clearing the origin hold moved the investigation"
+  run_captain "$home" complete "$id" "$call" --clear-origin-hold >/dev/null \
+    || fail "a repeated clear was not idempotent"
+  run_captain "$home" verify "$id" >/dev/null || fail "the cleared inventory does not verify"
+  pass "complete offers to clear a stray hold on its origin and clears it once the call is held separately"
+}
+
+test_clear_origin_hold_needs_a_call_held_for_the_origin() {
+  local home id
+  home=$(make_home clear-origin-needs-call)
+  id=sample-unmoved-review
+  mkdir -p "$home/data/$id"
+  tasks_in "$home" add "$id" "Investigate the unmoved call" --kind scout --repo sample --start >/dev/null \
+    || fail "could not create the investigation fixture"
+  write_origin_meta "$home" "$id"
+  : > "$home/state/$id.status"
+  run_captain "$home" hold "$id" --reason "captain must choose" >/dev/null || fail "could not hold the origin"
+  if run_captain "$home" complete "$id" --none --clear-origin-hold >/dev/null 2> "$home/none.err"; then
+    fail "--clear-origin-hold dropped the only card for the call"
+  fi
+  assert_grep "needs the inventory to list a task held with --origin $id" "$home/none.err" \
+    "the empty-inventory clear was refused for the wrong reason: $(cat "$home/none.err")"
+  run_captain "$home" hold sample-unrelated-call --title "Unrelated call" \
+    --reason "captain must decide something else" --repo sample >/dev/null \
+    || fail "could not hold the unrelated call"
+  if run_captain "$home" complete "$id" sample-unrelated-call --clear-origin-hold >/dev/null 2> "$home/other.err"; then
+    fail "--clear-origin-hold accepted a call not held with --origin $id"
+  fi
+  assert_grep "needs the inventory to list a task held with --origin $id" "$home/other.err" \
+    "the unrelated-call clear was refused for the wrong reason: $(cat "$home/other.err")"
+  run_captain "$home" open "$id" || fail "a refused clear lifted the origin hold"
+  pass "--clear-origin-hold needs an inventory task held with --origin for that origin"
+}
+
+test_clearing_a_stray_origin_hold_reaches_the_parent() {
+  local parent mate fakebin channel id call
+  parent=$(make_home stray-origin-parent)
+  mate="$TMP_ROOT/stray-origin-mate-home"
+  mkdir -p "$mate/data" "$mate/state" "$mate/config" "$mate/projects"
+  fm_test_tasks_toml "$mate/.tasks.toml"
+  printf '# Synthetic secondmate home\n' > "$mate/AGENTS.md"
+  printf 'stray-mate\n' > "$mate/.fm-secondmate-home"
+  printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$parent" \
+    > "$mate/.fm-secondmate-parent"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$mate/data/backlog.md"
+  fakebin=$(fm_fakebin "$mate")
+  fm_fake_exit0 "$fakebin" tmux treehouse no-mistakes gh gh-axi
+  channel="$parent/state/stray-mate.status"
+  id=sample-mate-review
+  call=sample-mate-review-calls
+  mkdir -p "$mate/data/$id"
+  tasks_in "$mate" add "$id" "Investigate in the mate" --kind scout --repo sample --start >/dev/null \
+    || fail "could not create the mate investigation"
+  write_origin_meta "$mate" "$id"
+  : > "$mate/state/$id.status"
+  run_captain "$mate" hold "$id" --reason "captain must answer" >/dev/null || fail "could not hold the mate origin"
+  run_captain "$mate" hold "$call" --title "Answer the mate round" --reason "captain must answer" \
+    --repo sample --origin "$id" >/dev/null || fail "could not hold the mate call"
+  chmod a-w "$channel"
+  if run_captain "$mate" complete "$id" "$call" --clear-origin-hold >/dev/null 2>&1; then
+    chmod u+w "$channel"
+    fail "the forced parent-channel failure reported success"
+  fi
+  chmod u+w "$channel"
+  run_captain "$mate" open "$id" || fail "the origin hold was lifted before the parent learned of it"
+  run_captain "$mate" complete "$id" "$call" --clear-origin-hold >/dev/null 2> "$mate/clear.err" \
+    || fail "the retry could not clear the stray origin hold: $(cat "$mate/clear.err")"
+  if run_captain "$mate" open "$id"; then
+    fail "the retry left the origin held for the captain"
+  fi
+  assert_equals 1 "$(grep -c "resolved \[key=captain-hold-$id-1\]" "$channel")" \
+    "the retry duplicated the parent resolution: $(cat "$channel")"
+  assert_equals "resolved [key=captain-hold-$id-1]: captain hold $id: moved to $call" \
+    "$(grep -F "captain-hold-$id-1" "$channel" | tail -n 1 | sed -E 's/ \[at=[0-9]+\]//')" \
+    "clearing the stray origin hold left its parent card open"
+  assert_grep "needs-decision [key=captain-hold-$call-1]" <(sed -E 's/ \[at=[0-9]+\]//' "$channel") \
+    "clearing the stray origin hold touched the call's parent card"
+  pass "clearing a stray origin hold in a secondmate home closes its parent card"
+}
+
+test_holding_the_gated_work_item_stays_legitimate() {
+  local home ship call review
+  home=$(make_home gated-work-item-hold)
+  ship=sample-merge-ship
+  call=sample-review-call
+  review=sample-ship-review
+  tasks_in "$home" add "$ship" "Ship the sample merge" --kind ship --repo sample --start >/dev/null \
+    || fail "could not create the ship fixture"
+  write_origin_meta "$home" "$ship" ship
+  printf 'needs-decision [at=1] [key=questions-1]: questions file=%s/data/%s/questions-1.md\nresolved [at=2] [key=questions-1]: merge when green\n' \
+    "$home" "$ship" > "$home/state/$ship.status"
+  run_captain "$home" hold "$ship" --reason "merge the sample PR?" >/dev/null \
+    || fail "holding a ship for its merge call was refused"
+  run_captain "$home" open "$ship" || fail "the ship is not an open captain call"
+
+  mkdir -p "$home/data/$review"
+  tasks_in "$home" add "$review" "Review the sample ship" --kind scout --repo sample --start >/dev/null \
+    || fail "could not create the review fixture"
+  write_origin_meta "$home" "$review"
+  : > "$home/state/$review.status"
+  run_captain "$home" hold "$call" --title "Choose the sample review option" \
+    --reason "captain must choose the review option" --repo sample --origin "$review" >/dev/null \
+    || fail "holding a separate task with --origin was refused"
+  run_captain "$home" complete "$review" "$call" >/dev/null 2> "$home/review.err" \
+    || fail "complete refused a separate task held with --origin: $(cat "$home/review.err")"
+  assert_no_grep "clear-origin-hold" "$home/review.err" \
+    "complete warned about an origin that is not held"
+
+  run_captain "$home" complete "$ship" --none >/dev/null 2> "$home/ship.err" \
+    || fail "an empty review of the held ship was refused: $(cat "$home/ship.err")"
+  run_captain "$home" open "$ship" || fail "completing a review of the held ship lifted its merge hold"
+  assert_equals "$ship,$call" "$(captain_cards "$home")" \
+    "the legitimate holds did not each show one card"
+  pass "holding the gated ship and a separate --origin task both stay legitimate"
+}
+
+test_stray_origin_hold_is_offered_and_cleared
+test_clear_origin_hold_needs_a_call_held_for_the_origin
+test_clearing_a_stray_origin_hold_reaches_the_parent
+test_holding_the_gated_work_item_stays_legitimate
 test_answer_words_are_opt_in
 test_hold_reason_round_trips_awkward_characters
 test_uninventoried_report_decision_refuses_completion
