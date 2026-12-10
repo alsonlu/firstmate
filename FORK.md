@@ -2,7 +2,7 @@
 
 This is a personal fork of [Firstmate](https://github.com/kunchenguid/firstmate). Everything in the upstream README still applies. This page lists only what is different, in one place. The [README](README.md) describes each item in full.
 
-Measured against upstream `main`, the fork changes about 95 files: 66 modified and 29 added.
+Measured against upstream `main`, the fork changes about 100 files: 70 modified and 30 added.
 
 ## Changed behavior
 

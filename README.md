@@ -38,6 +38,9 @@ Herdr is a terminal app that shows each worker as its own pane, with native busy
 
 The two do not share sockets or ids, and upstream does not treat either as an upgrade of the other. Without a `config/backend` file, firstmate uses `tmux`. If a backend is missing or too old, spawning stops and names the problem instead of switching backends.
 
+The other backends each have a setup page: [tmux](docs/tmux-backend.md), [Zellij](docs/zellij-backend.md), [Orca](docs/orca-backend.md), [cmux](docs/cmux-backend.md), [Paseo](docs/paseo-backend.md), [Rex](docs/rex-backend.md), [T3 Code](docs/t3code-backend.md) and [Tern](docs/tern-backend.md).
+Settings are in [docs/configuration.md](docs/configuration.md), the stuck-worker alarm in [docs/wedge-alarm.md](docs/wedge-alarm.md), and secondmates on other machines in [docs/remote-secondmates.md](docs/remote-secondmates.md).
+
 ### Optional companions
 
 - **Scheduled checks.** Run `local-jobs/install.sh` from the clone. It is described under Scheduled jobs below.
@@ -158,6 +161,12 @@ Stamp files such as `.sb-daily-sync-done` and `.weekly-efficiency-done` are runt
 
 ## Staying current with upstream
 
-The fork's commits sit on top of upstream's `main`. `origin` points at upstream and `personal` at this fork; a sync fetches `origin` and replays the fork's commits on the new tip.
+The fork merges upstream's `main` instead of rebasing onto it, so both histories stay connected and the next sync only meets new conflicts.
+In a clone of this fork, `origin` is the fork, and upstream is added for fetching only with `git remote add upstream https://github.com/kunchenguid/firstmate`.
+A sync fetches `upstream`, merges `upstream/main` into a branch cut from the fork's `main`, and lands that branch through a pull request.
 
 The fork's README replaces upstream's, so any upstream README edit conflicts on every sync. Keep this file when resolving it, and read upstream's README for anything new there.
+
+## Documentation
+
+Which audience each document serves, and where a new fact belongs, is set in [docs/documentation-audiences.md](docs/documentation-audiences.md).
