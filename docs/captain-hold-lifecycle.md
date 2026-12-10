@@ -133,7 +133,7 @@ A Done task still requires a recorded resolution, but is not subject to that sta
 An answered entry that markdown Done retention moved into the configured Done archive still counts, while an archived close with no recorded answer does not.
 The origin is never its own inventory entry, so a hold that failed cannot be vouched for by the origin row.
 `hold` still accepts the origin row, because a ship gated on its merge call is held that way.
-A self-listing refusal and a completion that leaves the origin captain-held both name `--clear-origin-hold`, which lifts that stray hold and closes its parent-channel decision only once a listed task held with `--origin` carries the call.
+A self-listing refusal and a completion that leaves the origin captain-held both name `--clear-origin-hold`, which lifts that stray hold and closes its parent-channel decision only once a listed task with `--origin` is still an open captain call that carries it; an answered or closed entry does not qualify.
 For a historical inventory that names its own origin, hold a separate captain task with `--origin`, replace only the invalid entry in the final `decision_keys=` line of the origin metadata with that task id while preserving all other entries, and re-run `complete`.
 An entry whose recorded origin differs from the one being completed is refused, comparing backend identities rather than alias spellings.
 An entry with no recorded origin, such as a hold made before origins were recorded or without `--origin`, is accepted on the durability check alone and named in the output.
