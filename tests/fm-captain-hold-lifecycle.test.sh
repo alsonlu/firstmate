@@ -2871,6 +2871,38 @@ test_clear_origin_hold_needs_a_call_held_for_the_origin() {
   pass "--clear-origin-hold needs an inventory task held with --origin for that origin"
 }
 
+test_clear_origin_hold_ignores_an_answered_call() {
+  local home id call
+  home=$(make_home clear-origin-answered-call)
+  id=sample-rounds-review
+  call=sample-rounds-review-calls-1
+  mkdir -p "$home/data/$id"
+  tasks_in "$home" add "$id" "Investigate in two rounds" --kind scout --repo sample --start >/dev/null \
+    || fail "could not create the investigation fixture"
+  write_origin_meta "$home" "$id"
+  : > "$home/state/$id.status"
+  run_captain "$home" hold "$call" --title "Answer round one" \
+    --reason "captain must answer round one" --repo sample --origin "$id" >/dev/null \
+    || fail "could not hold the round-one call"
+  run_captain "$home" complete "$id" "$call" >/dev/null || fail "could not attest round one"
+  printf 'Proceed with round two\n' > "$home/round-1.txt"
+  run_captain "$home" answer "$call" --decision-file "$home/round-1.txt" >/dev/null \
+    || fail "could not answer the round-one call"
+  if run_captain "$home" open "$call"; then
+    fail "the answered round-one call is still open"
+  fi
+
+  run_captain "$home" hold "$id" --reason "captain must answer round two" >/dev/null \
+    || fail "could not hold the origin for round two"
+  if run_captain "$home" complete "$id" "$call" --clear-origin-hold >/dev/null 2> "$home/clear.err"; then
+    fail "--clear-origin-hold accepted an answered call as the card for round two"
+  fi
+  assert_grep "needs the inventory to list a task held with --origin $id" "$home/clear.err" \
+    "the answered-call clear was refused for the wrong reason: $(cat "$home/clear.err")"
+  run_captain "$home" open "$id" || fail "a refused clear lifted the round-two origin hold"
+  pass "--clear-origin-hold needs an open call held with --origin, not an answered one"
+}
+
 test_clearing_a_stray_origin_hold_reaches_the_parent() {
   local parent mate fakebin channel id call
   parent=$(make_home stray-origin-parent)
@@ -2955,6 +2987,7 @@ test_holding_the_gated_work_item_stays_legitimate() {
 
 test_stray_origin_hold_is_offered_and_cleared
 test_clear_origin_hold_needs_a_call_held_for_the_origin
+test_clear_origin_hold_ignores_an_answered_call
 test_clearing_a_stray_origin_hold_reaches_the_parent
 test_holding_the_gated_work_item_stays_legitimate
 test_answer_words_are_opt_in

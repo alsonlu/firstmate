@@ -2258,7 +2258,7 @@ command_complete() {
       resolved=${resolved%% *}
       if [ "$origin_state" = unrecorded ]; then
         unrecorded_origin="${unrecorded_origin}${unrecorded_origin:+ }$resolved"
-      else
+      elif task_held_for_captain "$resolved"; then
         held_for_origin=1
       fi
       if [ "$resolved_how" = migrated-prefix ]; then
