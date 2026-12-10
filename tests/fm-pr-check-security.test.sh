@@ -1122,7 +1122,7 @@ test_scan_does_not_overwrite_a_pr_recorded_meanwhile() {
 # Only the newest crew-declared line counts, and only in a ready-report shape:
 # prose around the URL, a line that says the PR is not ready, and any later
 # working, failed, or PR-less done line each leave nothing to register.
-test_scan_ignores_non_canonical_done_lines() {
+test_scan_registers_nothing_from_non_canonical_done_lines() {
   local dir state id out
   dir=$(make_case scan-non-canonical)
   state="$dir/home/state"
@@ -1142,12 +1142,59 @@ test_scan_ignores_non_canonical_done_lines() {
   printf '%s\n' 'done [at=2]: PR https://github.com/o/r/pull/7 checks green' 'note [at=3]: the PR is not ready' > "$state/task-note.status"
 
   out=$(run_check_entry "$dir" scan 2> "$dir/stderr") || fail "the scan failed: $(cat "$dir/stderr")"
-  [ -z "$out" ] || fail "a scan with nothing to register printed: $out"
+  [ "$out" = "task-red reported https://github.com/o/r/pull/2 in a done line the scan does not read as a ready report, so it was not recorded; run bin/fm-pr-check.sh task-red https://github.com/o/r/pull/2 if the PR is ready" ] \
+    || fail "a scan with nothing to register printed more than the notice for the unread PR line: $out"
   for id in task-prose task-red task-working task-failed task-later-done task-paused task-note; do
     ! grep -q '^pr=' "$state/$id.meta" || fail "$id registered a PR from a non-canonical line"
     [ ! -e "$state/$id.check.sh" ] || fail "$id armed a poll from a non-canonical line"
   done
   pass "the scan registers nothing from a non-canonical or superseded done line"
+}
+
+test_scan_records_a_ready_report_followed_by_a_parenthesis_or_sentence_break() {
+  local dir state out
+  dir=$(make_case scan-ready-with-trailer)
+  state="$dir/home/state"
+  write_task_meta "$dir" task-a
+  printf '%s\n' 'done [at=2]: PR https://github.com/o/r/pull/7 checks green (8/8, not draft, head 23fd7c9e). Key still visible in Bureau' > "$state/task-a.status"
+  write_task_meta "$dir" task-b
+  printf '%s\n' 'done [at=2]: PR https://github.com/o/r/pull/8. Review notes are in the body' > "$state/task-b.status"
+
+  out=$(run_check_entry "$dir" scan 2> "$dir/stderr") || fail "the scan failed: $(cat "$dir/stderr")"
+  [ -z "$out" ] || fail "a scan that recorded everything printed: $out"
+  grep -qxF 'pr=https://github.com/o/r/pull/7' "$state/task-a.meta" \
+    || fail "a ready report followed by a parenthesis was not recorded"
+  fm_pr_poll_artifacts_valid "$state" task-a "$POLL" || fail "the reported PR's merge poll was not armed"
+  grep -qxF 'pr=https://github.com/o/r/pull/8' "$state/task-b.meta" \
+    || fail "a ready report followed by a sentence break was not recorded"
+  pass "the scan records a ready report followed by a parenthesis or a sentence break"
+}
+
+test_scan_notifies_once_for_an_unread_pr_done_line_and_never_for_a_recorded_task() {
+  local dir state out notice
+  dir=$(make_case scan-unread-pr-notice)
+  state="$dir/home/state"
+  write_task_meta "$dir" task-a
+  printf '%s\n' 'done [at=2]: PR https://github.com/o/r/pull/9 rebased onto main (head e557395), checks green' > "$state/task-a.status"
+  write_poll_meta "$state" task-held https://github.com/o/r/pull/11
+  printf '%s\n' 'done [at=2]: PR https://github.com/o/r/pull/12 updated, checks green' > "$state/task-held.status"
+  cp "$state/task-held.meta" "$dir/held.before"
+  notice='task-a reported https://github.com/o/r/pull/9 in a done line the scan does not read as a ready report, so it was not recorded; run bin/fm-pr-check.sh task-a https://github.com/o/r/pull/9 if the PR is ready'
+
+  out=$(run_check_entry "$dir" scan 2> "$dir/stderr") || fail "the scan failed: $(cat "$dir/stderr")"
+  [ "$out" = "$notice" ] || fail "the unread PR line did not print exactly its notice: $out"
+  [ "$(grep -cF "check: pr-register: $notice" "$state/.wake-queue")" = 1 ] \
+    || fail "the notice was not queued as exactly one durable wake: $(cat "$state/.wake-queue" 2>/dev/null)"
+  ! grep -q '^pr=' "$state/task-a.meta" || fail "an unread PR line was recorded"
+  [ ! -e "$state/task-a.check.sh" ] || fail "an unread PR line armed a poll"
+  cmp -s "$dir/held.before" "$state/task-held.meta" || fail "a task with a recorded PR was changed"
+  ! grep -qF 'task-held' "$state/.wake-queue" || fail "a task with a recorded PR got a notice"
+
+  out=$(run_check_entry "$dir" scan 2> "$dir/stderr") || fail "the repeated scan failed: $(cat "$dir/stderr")"
+  [ -z "$out" ] || fail "the same notice was printed twice: $out"
+  [ "$(grep -cF "check: pr-register: $notice" "$state/.wake-queue")" = 1 ] \
+    || fail "the same notice was queued twice: $(cat "$state/.wake-queue")"
+  pass "the scan notifies once for a PR done line it does not read, and never for a recorded task"
 }
 
 # A resolved or captain-held line is supervisor bookkeeping rather than
@@ -5761,7 +5808,9 @@ test_scan_publishes_a_missing_poll_for_a_recorded_pr
 test_scan_does_not_overwrite_a_pr_recorded_meanwhile
 test_scan_does_not_rearm_a_retired_merged_poll
 test_scan_arms_a_replacement_pr_despite_an_old_merge_marker
-test_scan_ignores_non_canonical_done_lines
+test_scan_registers_nothing_from_non_canonical_done_lines
+test_scan_records_a_ready_report_followed_by_a_parenthesis_or_sentence_break
+test_scan_notifies_once_for_an_unread_pr_done_line_and_never_for_a_recorded_task
 test_scan_reads_the_ready_line_past_supervisor_annotations
 test_scan_reads_the_ready_line_past_a_wait_on_the_same_pr
 test_scan_replaces_a_recorded_pr_named_by_an_older_line

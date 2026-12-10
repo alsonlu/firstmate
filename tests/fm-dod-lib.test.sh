@@ -502,6 +502,26 @@ test_ci_ready_requires_pr_reference() {
   pass "CI-ready notes require checks green and an actual PR reference"
 }
 
+test_ready_note_url_reads_only_a_leading_ready_report() {
+  local note got u=https://github.com/o/r/pull/5
+  for note in "PR $u" "PR $u checks green" "PR $u published for review" \
+    "PR $u checks green (8/8, not draft, head 23fd7c9e). Key still visible" \
+    "PR $u checks green." "PR $u. Review notes follow" "PR $u checks green, not a draft" \
+    "PR $u checks green; head abc" "PR $u (draft: no)" "PR $u published for review (patchset 2)"; do
+    got=$(fm_dod_ready_note_url "$note") || fail "ready report rejected: $note"
+    [ "$got" = "$u" ] || fail "ready report read the wrong URL ($got): $note"
+  done
+  for note in "compared against PR $u checks green" "PR $u opened, CI still red" \
+    "PR $u updated (head 7ddcc20)" "PR $u rebased onto main, checks green" \
+    "PR $u checks read: 6/6 pass" "PR $u - checks green" "PR $u checks green with a link" \
+    "PR $u checks greenish" "PR  checks green" "PR . checks green" "$u checks green"; do
+    if got=$(fm_dod_ready_note_url "$note"); then
+      fail "non-ready note read as a ready report ($got): $note"
+    fi
+  done
+  pass "a ready report counts alone or before a parenthesis or sentence break, and nothing else does"
+}
+
 test_ci_ready_variants_are_gated() {
   local repo wt line rc
   repo="$TMP_ROOT/variant-repo"
@@ -886,6 +906,7 @@ test_merge_marker_binds_to_the_named_pr
 test_forge_recorded_head_is_accepted_without_local_object
 test_direct_pr_recorded_head_does_not_cover_unpushed_commit
 test_ci_ready_requires_pr_reference
+test_ready_note_url_reads_only_a_leading_ready_report
 test_ci_ready_variants_are_gated
 test_keyed_and_spaced_done_lines_are_gated
 test_local_only_linked_branch_is_accepted

@@ -967,7 +967,8 @@ The full behavior contract and command details are owned by [`bin/fm-park.sh`](.
 
 The optional local, gitignored `config/pr-register-scan` presence flag opts this home into recording, without the supervisor, each PR a task reports.
 With the flag present, the watcher's check sweep runs `bin/fm-pr-check.sh scan` before the merge polls.
-The scan reads a ship task's PR only from a ready report: the task's newest crew-declared status line must be a `done:` line that is exactly `PR <url>`, `PR <url> checks green`, or `PR <url> published for review`, so prose around the URL and any later crew line report nothing.
+The scan reads a ship task's PR only from a ready report: the task's newest crew-declared status line must be a `done:` line that is `PR <url>`, `PR <url> checks green`, or `PR <url> published for review`, either alone or followed by a parenthesis or a sentence break such as `PR <url> checks green (8/8, not draft)` or `PR <url> checks green. Review notes ...`.
+Prose before the URL, any other text right after it, and any later crew line report nothing.
 Later `resolved:` and `captain-held:` lines are supervisor bookkeeping and do not withdraw a ready report.
 A later `paused:` line that names only that same PR declares the review wait and does not withdraw it either, while a `paused:` line naming no PR or another PR still does.
 Punctuation around a PR URL in the `paused:` line, such as a trailing comma or period or enclosing brackets or quotes, and a `#fragment` after it are ignored when the scan reads that URL.
@@ -976,6 +977,7 @@ When the status log named the recorded `pr=` and the ready report names a differ
 The flag also covers the PR a secondmate home's parent-channel report carries for a child's ready report (`bin/fm-inactive-reconcile.sh`): with it present, that report applies the same ready-report spellings, accepts any recognized forge URL, and lets the same replacement override the recorded `pr=`, while with it absent a recorded `pr=` always stands and only a GitHub-shaped `PR <url>` or `PR <url> checks green` line fills in a missing one.
 It skips persistent secondmate and scout records, a `pr=` the status log never named because that is the supervisor's own choice, and a PR whose merge was already reported or whose poll was retired.
 A refused registration, such as a draft, or one cut at the scan's time bound, which reports that the PR merge watch could not be armed, queues one `check: pr-register:` wake for each task, PR and reason before marking it sent, and later sweeps retry without a new wake, so a PR marked ready later is recorded.
+A task with no `pr=` whose newest crew line is a `done:` line that opens with `PR <url>` but is not a ready report also queues one `check: pr-register:` wake for each task and PR, naming the `bin/fm-pr-check.sh <id> <url>` command to run if the PR is ready; the scan records nothing from that line.
 With the file absent, the check sweep does not run the scan, and `pr=` and the merge poll come only from a manual `bin/fm-pr-check.sh <id> <PR url>` run.
 The flag takes effect at the next check sweep, and is a home-local preference that is not inherited by secondmate homes.
 

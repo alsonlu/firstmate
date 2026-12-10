@@ -165,7 +165,9 @@
 #                          line reported a PR that the check sweep's
 #                          fm-pr-check.sh scan could not record, or whose
 #                          merge watch it could not arm in time; the line
-#                          names the task, the PR, and the refusal or timeout
+#                          names the task, the PR, and the refusal or timeout;
+#                          or a done line opened with a PR the scan does not
+#                          read as a ready report, naming the command to record it
 #   check: record hygiene: <lines>
 #                          with config/record-hygiene present, the heartbeat's
 #                          background record-hygiene scan found a new set of

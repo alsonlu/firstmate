@@ -872,17 +872,23 @@ fm_dod_pr_url_from_done_note() {  # <note>
   printf '%s\n' "$url"
 }
 
-# The URL of a note that is exactly a ready report (`PR <url>`, `PR <url> checks
-# green`, or Gerrit's `PR <url> published for review`), or empty. Anything else
-# around the URL is prose, so the caller claims no delivered PR from it.
+# The URL of a note that opens with a ready report (`PR <url>`, `PR <url> checks
+# green`, or Gerrit's `PR <url> published for review`), or empty. The report may
+# end the note or be followed by a parenthesis (` (`) or a sentence break (`.`,
+# `. `, `, `, or `; `); any other text after the URL is prose, so the caller
+# claims no delivered PR from it.
 fm_dod_ready_note_url() {  # <note>
-  local url=$1
-  case "$url" in 'PR '*) url=${url#PR } ;; *) return 1 ;; esac
-  case "$url" in
-    *' checks green') url=${url% checks green} ;;
-    *' published for review') url=${url% published for review} ;;
+  local note=$1 url rest
+  case "$note" in 'PR '*) note=${note#PR } ;; *) return 1 ;; esac
+  url=${note%%[[:space:]]*}
+  rest=${note#"$url"}
+  case "$url" in *[.,\;]) rest=${url: -1}$rest; url=${url%?} ;; esac
+  case "$rest" in
+    ' checks green'*) rest=${rest#' checks green'} ;;
+    ' published for review'*) rest=${rest#' published for review'} ;;
   esac
-  case "$url" in ''|*[[:space:]]*) return 1 ;; esac
+  case "$rest" in ''|.|' ('*|'. '*|', '*|'; '*) ;; *) return 1 ;; esac
+  [ -n "$url" ] || return 1
   printf '%s\n' "$url"
 }
 

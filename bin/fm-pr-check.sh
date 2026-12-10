@@ -41,12 +41,14 @@
 # merge monitoring never depends on the supervisor remembering this command.
 # bin/fm-watch.sh runs it at the start of each check sweep. A task reports a PR
 # only when its newest crew-declared status line (last_crew_status_line in
-# bin/fm-classify-lib.sh) is a done: line in a ready shape
+# bin/fm-classify-lib.sh) is a done: line that opens with a ready report
 # (fm_dod_ready_note_url in bin/fm-dod-lib.sh) naming a supported PR URL, so
-# prose around the URL, a line saying the PR is not ready, and any later crew
-# line each leave nothing to record. The one later crew line read past is a
-# paused: line whose every PR URL is that ready PR and that names it at least
-# once, because a worker declares its review wait right after reporting ready.
+# prose before the URL or other text right after it, a line saying the PR is
+# not ready, and any later crew line each leave nothing to record. A report
+# followed by a parenthesis or a sentence break still counts. The one later
+# crew line read past is a paused: line whose every PR URL is that ready PR and
+# that names it at least once, because a worker declares its review wait right
+# after reporting ready.
 # Punctuation around a PR URL in that line and a #fragment after it are ignored.
 # A candidate is a task record that is not a
 # secondmate or scout and has no pr= line, has the reported pr= but no valid
@@ -57,8 +59,13 @@
 # queues a check wake and prints one line naming the task, the URL, and the
 # reason, once per task and URL (state/<task>.pr-register-refused), and the scan
 # retries silently on later sweeps, so a draft later marked ready is recorded
-# without help. The wake is queued before the once-only marker is written, so a
-# stop between the two repeats a notice rather than losing it. Each sweep
+# without help. A task with no pr= whose newest crew line is a done: line
+# opening with `PR <url>` that the scan does not read as a ready report queues
+# the same check wake, naming the bin/fm-pr-check.sh <task> <url> command to
+# run if the PR is ready, and prints it, once per task and URL
+# (state/<task>.pr-register-unrecognized); nothing is recorded. The wake is
+# queued before the once-only marker is written, so a stop between the two
+# repeats a notice rather than losing it. Each sweep
 # starts just after the last task the previous sweep attempted
 # (state/.pr-check-scan-cursor), so a registration that hangs or is refused
 # cannot take the whole budget on every sweep. Registrations
@@ -145,8 +152,36 @@ pr_check_pr_retired() {  # <id> <recorded-url>
   fm_pr_poll_retirement_parse "$STATE/$1.pr-poll-retirement" && [ "$FM_PR_RETIRE_URL" = "$2" ]
 }
 
+pr_check_mark() {
+  local marker=$1 url=$2 tmp
+  if tmp=$(mktemp "$STATE/.pr-register-mark.XXXXXX"); then
+    { printf '%s\n' "$url" > "$tmp" && mv -f -- "$tmp" "$marker"; } || rm -f -- "$tmp"
+  fi
+}
+
+pr_check_marked() {
+  local marker=$1 url=$2
+  [ -f "$marker" ] && [ ! -L "$marker" ] && [ "$(cat "$marker")" = "$url" ]
+}
+
+pr_check_notice_unrecognized() {
+  local id=$1 status="$STATE/$1.status" line url marker="$STATE/$1.pr-register-unrecognized"
+  [ -f "$status" ] && [ ! -L "$status" ] || return 0
+  line=$(last_crew_status_line "$status")
+  [ "$(status_line_verb "$line")" = "done" ] || return 0
+  url=$(fm_dod_pr_url_from_done_note "$(status_line_note "$line")") || return 0
+  url=${url%"${url##*[!.,\;:\!?\)\]\>\"\']}"}
+  fm_pr_url_parse "$url" || return 0
+  url=$FM_PR_URL
+  ! pr_check_marked "$marker" "$url" || return 0
+  line="$id reported $url in a done line the scan does not read as a ready report, so it was not recorded; run bin/fm-pr-check.sh $id $url if the PR is ready"
+  fm_wake_append check pr-register "check: pr-register: $line" || return 0
+  pr_check_mark "$marker" "$url"
+  printf '%s\n' "$line"
+}
+
 pr_check_scan() {
-  local budget start meta id kind url recorded replaces left refused timed_out marker note line err rc tmp candidates='' cursor_file cursor
+  local budget start meta id kind url recorded replaces left refused timed_out marker note line err rc candidates='' cursor_file cursor
   local refresh_deadline attempted now
   budget=${FM_CHECK_TIMEOUT:-30}
   case "$budget" in ''|*[!0-9]*) budget=30 ;; esac
@@ -160,8 +195,11 @@ pr_check_scan() {
     fm_pr_task_id_valid "$id" || continue
     kind=$(sed -n 's/^kind=//p' "$meta" | tail -1)
     case "$kind" in secondmate|scout) continue ;; esac
-    url=$(pr_check_reported_url "$STATE/$id.status") || continue
     recorded=$(grep '^pr=' "$meta" | tail -1 | cut -d= -f2- || true)
+    if ! url=$(pr_check_reported_url "$STATE/$id.status"); then
+      [ -n "$recorded" ] || pr_check_notice_unrecognized "$id"
+      continue
+    fi
     pr_check_pr_retired "$id" "$recorded" && continue
     replaces=
     if [ "$recorded" = "$url" ]; then
@@ -204,14 +242,10 @@ pr_check_scan() {
       err=$(printf '%s\n' "$err" | sed -n 's/^error: //p' | head -1)
       note="it was not recorded: ${err:-registration failed}"
     fi
-    if [ -f "$marker" ] && [ ! -L "$marker" ] && [ "$(cat "$marker")" = "$url" ]; then
-      continue
-    fi
+    ! pr_check_marked "$marker" "$url" || continue
     line="$id reported $url in a done line, but $note"
     fm_wake_append check pr-register "check: pr-register: $line" || continue
-    if tmp=$(mktemp "$STATE/.pr-register-refused.XXXXXX"); then
-      { printf '%s\n' "$url" > "$tmp" && mv -f -- "$tmp" "$marker"; } || rm -f -- "$tmp"
-    fi
+    pr_check_mark "$marker" "$url"
     printf '%s\n' "$line"
   done <<EOF_SCAN
 $candidates
