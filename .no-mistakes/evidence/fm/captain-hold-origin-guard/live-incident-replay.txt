@@ -1,0 +1,213 @@
+# lab home: /var/folders/6f/m7hhq21x1ld89h7m0w2zvzqh0000gp/T/tmp.iPDo1AbYvN/fm-lab.JzxoBX
+## Scenario A: replay of the 2026-12-10 incident
+
+$ tasks-axi add ai-impact-design Investigate AI impact design --kind scout --repo sample --start
+ok: added ai-impact-design (scout, repo sample) -> In flight
+task:
+  id: ai-impact-design
+  title: Investigate AI impact design
+  state: in_flight
+  blocked: no
+  blocked_by: none
+  held: no
+  hold_reason: "-"
+  hold_kind: "-"
+  hold_until: "-"
+  kind: scout
+  repo: sample
+  priority: "-"
+  created: 2026-12-10
+  closed: "-"
+  deps: none
+  links: none
+  body: ""
+help[2]:
+  - Run `tasks-axi done ai-impact-design --pr <url>` when it ships
+  - Run `tasks-axi block ai-impact-design --by <other>` to record a dependency
+[exit 0]
+
+$ bin/fm-captain-hold.sh hold ai-impact-design --reason captain must answer the question round
+ai-impact-design
+[exit 0]
+
+$ bin/fm-captain-hold.sh complete ai-impact-design ai-impact-design
+fm-captain-hold: origin ai-impact-design cannot be its own captain-call inventory entry; hold a separate captain task with --origin ai-impact-design for the call and list that task; ai-impact-design is itself held for the captain, a second card for this call, so finish with complete ai-impact-design <task-id> --clear-origin-hold
+[exit 1]
+
+$ bin/fm-captain-hold.sh hold ai-impact-build-calls --title Answer the AI impact question round --reason captain must answer the question round --repo sample --origin ai-impact-design
+ai-impact-build-calls
+[exit 0]
+
+$ bin/fm-captain-hold.sh complete ai-impact-design ai-impact-build-calls
+complete: ai-impact-design captain-call inventory reviewed (ai-impact-build-calls)
+fm-captain-hold: origin ai-impact-design is itself held for the captain; if that hold carries a call this inventory lists, re-run complete with --clear-origin-hold so the call shows one card
+[exit 0]
+
+$ fm-bearings-snapshot.sh --json | captain-hold cards
+["ai-impact-design","ai-impact-build-calls"]
+
+$ bin/fm-captain-hold.sh complete ai-impact-design ai-impact-build-calls --clear-origin-hold
+complete: ai-impact-design captain-call inventory reviewed (ai-impact-build-calls)
+cleared: origin ai-impact-design captain hold, carried by ai-impact-build-calls
+[exit 0]
+
+$ fm-bearings-snapshot.sh --json | captain-hold cards
+["ai-impact-build-calls"]
+
+$ bin/fm-captain-hold.sh open ai-impact-design
+[exit 1]
+
+$ bin/fm-captain-hold.sh open ai-impact-build-calls
+[exit 0]
+
+$ bin/fm-captain-hold.sh complete ai-impact-design ai-impact-build-calls --clear-origin-hold
+complete: ai-impact-design captain-call inventory reviewed (ai-impact-build-calls)
+[exit 0]
+
+$ bin/fm-captain-hold.sh verify ai-impact-design
+verified: ai-impact-design captain-call inventory
+[exit 0]
+
+## Scenario B: --clear-origin-hold refuses with no carrying call
+
+$ tasks-axi add solo-review Review solo --kind scout --repo sample --start
+ok: added solo-review (scout, repo sample) -> In flight
+task:
+  id: solo-review
+  title: Review solo
+  state: in_flight
+  blocked: no
+  blocked_by: none
+  held: no
+  hold_reason: "-"
+  hold_kind: "-"
+  hold_until: "-"
+  kind: scout
+  repo: sample
+  priority: "-"
+  created: 2026-12-10
+  closed: "-"
+  deps: none
+  links: none
+  body: ""
+help[2]:
+  - Run `tasks-axi done solo-review --pr <url>` when it ships
+  - Run `tasks-axi block solo-review --by <other>` to record a dependency
+[exit 0]
+
+$ bin/fm-captain-hold.sh hold solo-review --reason captain must choose
+solo-review
+[exit 0]
+
+$ bin/fm-captain-hold.sh complete solo-review --none --clear-origin-hold
+fm-captain-hold: --clear-origin-hold needs the inventory to list a task held with --origin solo-review, so the call keeps its card; hold one first
+[exit 1]
+
+$ bin/fm-captain-hold.sh hold unrelated-call --title Unrelated --reason captain decides else --repo sample
+unrelated-call
+[exit 0]
+
+$ bin/fm-captain-hold.sh complete solo-review unrelated-call --clear-origin-hold
+fm-captain-hold: --clear-origin-hold needs the inventory to list a task held with --origin solo-review, so the call keeps its card; hold one first
+[exit 1]
+
+$ bin/fm-captain-hold.sh open solo-review
+[exit 0]
+
+## Scenario C: round-2 adversarial (answered round-1 call must not qualify)
+
+$ tasks-axi add rounds-review Two-round review --kind scout --repo sample --start
+ok: added rounds-review (scout, repo sample) -> In flight
+task:
+  id: rounds-review
+  title: Two-round review
+  state: in_flight
+  blocked: no
+  blocked_by: none
+  held: no
+  hold_reason: "-"
+  hold_kind: "-"
+  hold_until: "-"
+  kind: scout
+  repo: sample
+  priority: "-"
+  created: 2026-12-10
+  closed: "-"
+  deps: none
+  links: none
+  body: ""
+help[2]:
+  - Run `tasks-axi done rounds-review --pr <url>` when it ships
+  - Run `tasks-axi block rounds-review --by <other>` to record a dependency
+[exit 0]
+
+$ bin/fm-captain-hold.sh hold rounds-review-calls-1 --title Round one --reason captain answers round one --repo sample --origin rounds-review
+rounds-review-calls-1
+[exit 0]
+
+$ bin/fm-captain-hold.sh complete rounds-review rounds-review-calls-1
+complete: rounds-review captain-call inventory reviewed (rounds-review-calls-1)
+[exit 0]
+
+$ bin/fm-captain-hold.sh answer rounds-review-calls-1 --decision-file /var/folders/6f/m7hhq21x1ld89h7m0w2zvzqh0000gp/T/tmp.iPDo1AbYvN/fm-lab.JzxoBX/r1.txt
+answered: rounds-review-calls-1
+[exit 0]
+
+$ bin/fm-captain-hold.sh hold rounds-review --reason captain answers round two
+rounds-review
+[exit 0]
+
+$ bin/fm-captain-hold.sh complete rounds-review rounds-review-calls-1 --clear-origin-hold
+fm-captain-hold: --clear-origin-hold needs the inventory to list a task held with --origin rounds-review, so the call keeps its card; hold one first
+[exit 1]
+
+$ bin/fm-captain-hold.sh open rounds-review
+[exit 0]
+
+## Scenario D: legitimate gated-ship hold gets no warning and stays held
+
+$ tasks-axi add merge-ship Ship merge --kind ship --repo sample --start
+ok: added merge-ship (ship, repo sample) -> In flight
+task:
+  id: merge-ship
+  title: Ship merge
+  state: in_flight
+  blocked: no
+  blocked_by: none
+  held: no
+  hold_reason: "-"
+  hold_kind: "-"
+  hold_until: "-"
+  kind: ship
+  repo: sample
+  priority: "-"
+  created: 2026-12-10
+  closed: "-"
+  deps: none
+  links: none
+  body: ""
+help[2]:
+  - Run `tasks-axi done merge-ship --pr <url>` when it ships
+  - Run `tasks-axi block merge-ship --by <other>` to record a dependency
+[exit 0]
+
+$ bin/fm-captain-hold.sh hold merge-ship --reason merge the PR?
+merge-ship
+[exit 0]
+
+$ bin/fm-captain-hold.sh open merge-ship
+[exit 0]
+
+$ bin/fm-captain-hold.sh complete merge-ship --none
+complete: merge-ship captain-call inventory reviewed
+fm-captain-hold: origin merge-ship is itself held for the captain; if that hold carries a call this inventory lists, re-run complete with --clear-origin-hold so the call shows one card
+[exit 0]
+
+$ bin/fm-captain-hold.sh open merge-ship
+[exit 0]
+
+$ fm-bearings-snapshot.sh --json | captain-hold cards
+["merge-ship","rounds-review","solo-review","ai-impact-build-calls","unrelated-call"]
+
+# teardown
+removed /var/folders/6f/m7hhq21x1ld89h7m0w2zvzqh0000gp/T/tmp.iPDo1AbYvN/fm-lab.JzxoBX
