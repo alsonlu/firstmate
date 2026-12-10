@@ -12,7 +12,7 @@ Firstmate has no app to install. The cloned repository is the whole program: `AG
 
 - A supported agent harness, such as Claude Code, Grok or Pi. The upstream README lists every verified harness and its setup.
 - Git, and the GitHub CLI signed in with `gh auth login`.
-- `tmux`, the reference runtime backend. Firstmate can also run on other backends, which the upstream docs describe.
+- A terminal backend for the workers. `tmux` is the reference backend and needs no setup. This fork's own sessions run on Herdr; see "If you use Herdr" below.
 
 On first launch, firstmate checks which other tools it needs and asks before it installs or upgrades anything.
 
@@ -22,12 +22,21 @@ On first launch, firstmate checks which other tools it needs and asks before it 
 gh auth login
 git clone https://github.com/alsonlu/firstmate
 cd firstmate
-claude
+quarry claude
 ```
 
-Replace `claude` with your harness's launch command. Grok needs `grok --trust` once per clone so the project hooks load. Upstream's [Quick Start](https://github.com/kunchenguid/firstmate#install-and-launch) gives the launch command for each harness.
+`quarry claude` launches Claude Code through Peloton's Bedrock credentials. Outside Peloton, run plain `claude`, or replace it with your harness's launch command. Grok needs `grok --trust` once per clone so the project hooks load. Upstream's [Quick Start](https://github.com/kunchenguid/firstmate#install-and-launch) gives the launch command for each harness.
 
 Then tell firstmate what to build, in plain words, for example "clone my repo and add a retry to the upload function". It checks its toolchain, clones the project under `projects/`, and starts isolated workers.
+
+### If you use Herdr
+
+Herdr is a terminal app that shows each worker as its own pane, with native busy, idle and blocked state. There are two products with similar names, and the setting you need depends on which one you run:
+
+- **Herdr app (herdr-core, the `hc` command).** Put `hc` in `config/backend`, or launch with `FM_BACKEND=hc`. Install the core with `bin/fm-install-hc.sh`. Run firstmate from a terminal inside the app so it is auto-detected, and workers appear as terminals in the same window. Workers can be stopped and relaunched in place. Setup and limits: [docs/hc-backend.md](docs/hc-backend.md).
+- **The `herdr` multiplexer (protocol 14 or newer).** Put `herdr` in `config/backend`. Setup and limits: [docs/herdr-backend.md](docs/herdr-backend.md).
+
+The two do not share sockets or ids, and upstream does not treat either as an upgrade of the other. Without a `config/backend` file, firstmate uses `tmux`. If a backend is missing or too old, spawning stops and names the problem instead of switching backends.
 
 ### Optional companions
 
@@ -38,6 +47,17 @@ Then tell firstmate what to build, in plain words, for example "clone my repo an
 Install second-brain first if you want both, because Chartroom groups work by the second-brain portfolio.
 
 To set up both in one step, run `local-jobs/setup-companions.sh` from the clone. It clones second-brain and Chartroom next to this clone, runs second-brain's installer, and prints the command that starts Chartroom. It needs `git`, `jq`, Python 3.9 or later, and a git name and email (`git config --global user.name` and `user.email`), and it stops with the missing item named if any is absent. Run it with `--dry-run` to see what it would do, or `--no-chartroom` to set up second-brain alone. Running it again changes nothing. Each companion also installs on its own, and second-brain works in plain Claude Code without firstmate.
+
+### Bring your own second brain
+
+The second-brain store is just a folder with a `CLAUDE.md` root page and a `projects/` directory, so each person keeps their own and nothing about yours is baked into firstmate.
+
+- The session-start loader reads the folder named by `SB_WORKSPACE`, and falls back to `~/Documents/workspace/second-brain`.
+- Chartroom reads the folder named by `CHARTROOM_STORE`, with the same fallback.
+- To start fresh, run `scripts/sb-init-workspace.sh` from the second-brain clone. It creates an empty store.
+- To reuse an existing one, point both variables at it. Tasks are tagged by the project slugs in its root page, and an unknown slug shows up under Not in a portfolio project.
+
+Set the two variables in your shell profile if the store lives anywhere other than the default path.
 
 ### Your first hour
 
@@ -80,6 +100,8 @@ A card that needs you shows a badge such as Merge call, Worker failed or Login n
 - The Close button on a card asks firstmate to close that task. It does not delete anything.
 
 ## What this fork changes
+
+[FORK.md](FORK.md) summarizes every difference from upstream in one page. The sections below describe each one in full.
 
 What follows is only what this fork adds or changes relative to upstream.
 
