@@ -41,14 +41,12 @@
 # merge monitoring never depends on the supervisor remembering this command.
 # bin/fm-watch.sh runs it at the start of each check sweep. A task reports a PR
 # only when its newest crew-declared status line (last_crew_status_line in
-# bin/fm-classify-lib.sh) is a done: line that opens with a ready report
+# bin/fm-classify-lib.sh) is a done: line in a ready shape
 # (fm_dod_ready_note_url in bin/fm-dod-lib.sh) naming a supported PR URL, so
-# prose before the URL or other text right after it, a line saying the PR is
-# not ready, and any later crew line each leave nothing to record. A report
-# followed by a parenthesis or a sentence break still counts. The one later
-# crew line read past is a paused: line whose every PR URL is that ready PR and
-# that names it at least once, because a worker declares its review wait right
-# after reporting ready.
+# prose around the URL, a line saying the PR is not ready, and any later crew
+# line each leave nothing to record. The one later crew line read past is a
+# paused: line whose every PR URL is that ready PR and that names it at least
+# once, because a worker declares its review wait right after reporting ready.
 # Punctuation around a PR URL in that line and a #fragment after it are ignored.
 # A candidate is a task record that is not a
 # secondmate or scout and has no pr= line, has the reported pr= but no valid
@@ -59,13 +57,8 @@
 # queues a check wake and prints one line naming the task, the URL, and the
 # reason, once per task and URL (state/<task>.pr-register-refused), and the scan
 # retries silently on later sweeps, so a draft later marked ready is recorded
-# without help. A task with no pr= whose newest crew line is a done: line
-# opening with `PR <url>` that the scan does not read as a ready report queues
-# the same check wake, naming the bin/fm-pr-check.sh <task> <url> command to
-# run if the PR is ready, and prints it, once per task and URL
-# (state/<task>.pr-register-unrecognized); nothing is recorded. The wake is
-# queued before the once-only marker is written, so a stop between the two
-# repeats a notice rather than losing it. Each sweep
+# without help. The wake is queued before the once-only marker is written, so a
+# stop between the two repeats a notice rather than losing it. Each sweep
 # starts just after the last task the previous sweep attempted
 # (state/.pr-check-scan-cursor), so a registration that hangs or is refused
 # cannot take the whole budget on every sweep. Registrations

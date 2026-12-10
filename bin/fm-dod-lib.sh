@@ -872,11 +872,6 @@ fm_dod_pr_url_from_done_note() {  # <note>
   printf '%s\n' "$url"
 }
 
-# The URL of a note that opens with a ready report (`PR <url>`, `PR <url> checks
-# green`, or Gerrit's `PR <url> published for review`), or empty. The report may
-# end the note or be followed by a parenthesis (` (`) or a sentence break (`.`,
-# `. `, `, `, or `; `); any other text after the URL is prose, so the caller
-# claims no delivered PR from it.
 fm_dod_ready_note_url() {  # <note>
   local note=$1 url rest
   case "$note" in 'PR '*) note=${note#PR } ;; *) return 1 ;; esac
