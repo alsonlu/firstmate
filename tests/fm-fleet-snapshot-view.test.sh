@@ -470,6 +470,30 @@ EOF
   pass "backlog normalization preserves strict roles and resolves every blocker compatibly"
 }
 
+test_archived_blocker_resolves() {
+  local home fakebin out
+  home=$(make_home archived-blocker)
+  printf '%s\n' \
+    '## In flight' '' \
+    '## Queued' \
+    '- [ ] reused - Reused id is live again (repo: alpha) (kind: ship)' \
+    '- [ ] follow-up - Follow-up build blocked-by: archived blocked-by: reused blocked-by: missing (repo: alpha) (kind: ship)' '' \
+    '## Done' > "$home/data/backlog.md"
+  printf '%s\n' \
+    '## Archived 2026-12-08' \
+    '- [x] archived - Finished earlier (repo: alpha) (kind: ship) (done 2026-12-07)' \
+    '  Resolution recorded by fm-captain-hold.' \
+    '- [x] reused - Older run of a reused id (repo: alpha) (kind: ship) (done 2026-11-01)' > "$home/data/done-archive.md"
+  fakebin=$(make_fakebin "$home")
+  out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$SNAPSHOT" --json)
+  printf '%s' "$out" | jq -e '
+    .backlog.records[] | select(.id == "follow-up")
+    | .blocked_by_ids == ["archived", "reused", "missing"]
+      and .unresolved_blocker_ids == ["reused", "missing"]
+  ' >/dev/null || fail "an archived blocker must resolve while a live reused id and a missing id stay open: $out"
+  pass "a blocker archived to done-archive.md resolves like a Done record"
+}
+
 test_event_hints_follow_reconciled_current_state() {
   local home fakebin out hint_gen
   home=$(make_home event-hints)
@@ -1160,6 +1184,7 @@ fm_test_run \
   test_hold_buckets_are_total_and_text_blind \
   test_main_inventory_orphan_and_unstructured_disclosure \
   test_normalized_roles_and_plural_blocker_readiness \
+  test_archived_blocker_resolves \
   test_event_hints_follow_reconciled_current_state \
   test_open_decision_survives_later_unrelated_event \
   test_secondmate_open_decision_survives_live_endpoint \
