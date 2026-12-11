@@ -512,9 +512,6 @@ EOF
 # --full-decisions prints every one and leaves the baseline alone, for callers
 # whose reader has not seen the earlier drains (session start, away return, the
 # away daemon). Only main folds: a branch session may be fresh on any wake.
-# A watcher re-arm that resurfaces downtime work drops main's baseline
-# (bin/fm-watch.sh resurface_after_downtime), so its drain re-presents every
-# open decision to a supervisor that may have restarted.
 DECISIONS_FOLD=false
 [ "$FULL_DECISIONS" = true ] || [ "$ACTOR" != main ] || DECISIONS_FOLD=true
 DECISIONS_BASELINE=$(fm_open_decisions_baseline "$STATE" "$ACTOR")
