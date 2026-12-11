@@ -40,7 +40,7 @@ install_command_hook_fixture() { # <root> <registration>
   for script in fm-sessionstart-run.sh fm-arm-pretool-check.sh fm-cd-pretool-check.sh \
     fm-subagent-pretool-check.sh fm-turnend-guard.sh fm-claude-stop-autoarm.sh \
     fm-sessionstart-cursor.sh fm-turnend-guard-cursor.sh fm-sessionstart-nudge.sh \
-    fm-turnend-guard-grok.sh fm-host-mirror.sh fm-stow-guard.sh fm-codex-stop-park.sh \
+    fm-turnend-guard-grok.sh fm-host-mirror.sh fm-stow-guard.sh fm-chat-question-guard.sh fm-codex-stop-park.sh \
     fm-session-pretool-check.sh fm-status-prompt-hook.sh; do
     cat > "$root/bin/$script" <<'SH'
 #!/usr/bin/env bash
