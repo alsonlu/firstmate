@@ -1,44 +1,4 @@
 #!/usr/bin/env bash
-# fm-chat-question-guard.sh - Claude Stop hook that stops a primary from asking
-# the captain a question in chat that has no card on the Chartroom board.
-#
-# Opt in by creating the home-local config/chat-question-guard file. Absent
-# means off. docs/configuration.md "Chat question guard" owns that gate. This
-# header owns the detector, the board and backlog reads, the state file, and
-# the block message.
-#
-# The hook reads one message: the payload's last_assistant_message when it is a
-# non-empty string, else the text blocks of the newest assistant message after
-# the turn's prompt in the last 2MB of the transcript. The turn's prompt is the
-# newest user entry that is neither isMeta nor a tool result; its uuid keys the
-# turn and its timestamp starts it.
-#
-# The detector drops fenced code, inline code, `>` quote lines, and text inside
-# straight or curly double quotes, then keeps only the last paragraph. That
-# paragraph asks when it ends in `?` (ignoring trailing `*`, `_`, `)`, `]` and
-# blanks) or contains one of: your call, want me to, do you want, say the word,
-# which do you want, should I, would you like, shall I, tell me whether, tell me
-# which, need/needs your word (whole words, any case).
-#
-# When the reply asks, a captain-held backlog task (bin/fm-tasks-axi.sh list
-# --state held) whose body starts with a full UTC `Captain hold set:` timestamp
-# at or after the turn start counts as its card. Otherwise the hook reads
-# first_screen.needs from Chartroom's /api/state on 127.0.0.1, waiting up to
-# 15s. The port is the last port=<n> line in the opt-in file, else
-# CHARTROOM_PORT, else 4391. A card counts when its `since` is at or after the
-# turn start. With neither, the hook blocks the stop once, naming
-# bin/fm-captain-hold.sh --origin and a questions-<n>.md round.
-#
-# It blocks at most once per turn: state/.chat-question-guard.json records the
-# last blocked turn per session, and a continuation stop (stop_hook_active /
-# stopHookActive) never blocks. Every opt-in file line other than port=<n> is
-# ignored, and an unusable port value turns the hook off.
-#
-# The hook prints one Claude block decision, or nothing. An unreadable payload
-# or transcript, missing jq or curl, an unreachable board, a scope miss, or a
-# state-write failure exits 0 and prints nothing. It is silent for a Cursor
-# payload, for Grok, in a marked secondmate home, and outside a plain primary
-# checkout.
 set -u
 set -o pipefail
 
@@ -55,8 +15,41 @@ usage() {
   cat <<'EOF'
 usage: fm-chat-question-guard.sh
 
-Claude Stop hook. Reads the hook payload on stdin.
-Create config/chat-question-guard to enable it. See the script header.
+Claude Stop hook that stops a primary from asking the captain a question in
+chat that has no card on the Chartroom board. Reads the hook payload on stdin.
+Opt in by creating the home-local config/chat-question-guard file. Absent
+means off. docs/configuration.md "Chat question guard" owns that gate.
+
+Message: the payload's last_assistant_message when it is a non-empty string,
+else the text blocks of the newest assistant message after the turn's prompt
+in the last 2MB of the transcript. The turn's prompt is the newest user entry
+that is neither isMeta nor a tool result; its uuid keys the turn and its
+timestamp starts it.
+
+Detector: drops fenced code, inline code, `>` quote lines, and text inside
+straight or curly double quotes, then keeps only the last paragraph. That
+paragraph asks when it ends in `?` (ignoring trailing `*`, `_`, `)`, `]` and
+blanks) or contains one of: your call, want me to, do you want, say the word,
+which do you want, should I, would you like, shall I, tell me whether, tell me
+which, need/needs your word (whole words, any case).
+
+Card: a captain-held backlog task (bin/fm-tasks-axi.sh list --state held)
+whose body starts with a full UTC `Captain hold set:` timestamp at or after
+the turn start. Otherwise a first_screen.needs entry from Chartroom's
+/api/state on 127.0.0.1, read with a 15s limit, whose `since` is at or after
+the turn start. The port is the last port=<n> line in the opt-in file, else
+CHARTROOM_PORT, else 4391. Every other opt-in file line is ignored, and an
+unusable port value turns the hook off.
+
+Block: with no card, one Claude block decision naming bin/fm-captain-hold.sh
+--origin and a questions-<n>.md round. At most once per turn:
+state/.chat-question-guard.json records the last blocked turn per session,
+and a continuation stop (stop_hook_active / stopHookActive) never blocks.
+
+Silence: an unreadable payload or transcript, missing jq or curl, an
+unreachable board, a scope miss, or a state-write failure exits 0 and prints
+nothing. It is silent for a Cursor payload, for Grok, in a marked secondmate
+home, and outside a plain primary checkout.
 EOF
 }
 

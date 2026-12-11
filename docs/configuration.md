@@ -1613,7 +1613,7 @@ It runs for a plain Claude primary checkout of this home and stays silent in a c
 The file is per home and is not inherited.
 An optional `port=<n>` line names the board's port; without it the hook uses `CHARTROOM_PORT`, else Chartroom's default 4391.
 Remove the file to turn the guard off.
-The script header owns the detector, the board and backlog reads, the state file, and the block message.
+`bin/fm-chat-question-guard.sh --help` owns the detector, the board and backlog reads, the state file, and the block message.
 
 ## Self-update source (config/self-update-source)
 
