@@ -38,6 +38,9 @@ Herdr is a terminal app that shows each worker as its own pane, with native busy
 
 The two do not share sockets or ids, and upstream does not treat either as an upgrade of the other. Without a `config/backend` file, firstmate uses `tmux`. If a backend is missing or too old, spawning stops and names the problem instead of switching backends.
 
+The other backends each have a setup page: [tmux](docs/tmux-backend.md), [Zellij](docs/zellij-backend.md), [Orca](docs/orca-backend.md), [cmux](docs/cmux-backend.md), [Paseo](docs/paseo-backend.md), [Rex](docs/rex-backend.md), [T3 Code](docs/t3code-backend.md) and [Tern](docs/tern-backend.md).
+Settings are in [docs/configuration.md](docs/configuration.md), the stuck-worker alarm in [docs/wedge-alarm.md](docs/wedge-alarm.md), and secondmates on other machines in [docs/remote-secondmates.md](docs/remote-secondmates.md).
+
 ### Optional companions
 
 - **Scheduled checks.** Run `local-jobs/install.sh` from the clone. It is described under Scheduled jobs below.
@@ -127,7 +130,7 @@ What follows is only what this fork adds or changes relative to upstream.
 - **Primary-session hooks for Claude.** A PreToolUse hook (`bin/fm-session-pretool-check.sh`) refuses a sleep of 30 seconds or more in a primary session and points at the armable wait instead, and refuses re-running `lavish-axi` on a file that already has a live review session, giving its URL. A UserPromptSubmit hook (`bin/fm-status-prompt-hook.sh`) adds current state for tasks a message names or asks about, so status answers come from the record rather than memory. Both are registered in `.claude/settings.json` and allow on any failure.
 - **Keep-awake while work is in flight.** The watcher holds a single `caffeinate -i` while a non-secondmate task or away record exists, so macOS idle sleep cannot kill workers' background shells while firstmate is parked. A config flag turns it off.
 - **Doorbell delivery is confirmed.** A steer's doorbell that stays unsubmitted in a worker's composer is re-submitted a bounded number of times, and a still-held one is marked so the watcher escalates it on its next poll.
-- **Quieter wakes.** A worker's own open decision, or a task with a live board listener, no longer re-alarms as stale on every pass. Stale alarms found in one sweep close a single watcher cycle. Open decisions already shown in full and unchanged fold into one count line on ordinary drains, with `--full-decisions` printing every one.
+- **Quieter wakes.** A worker's own open decision, or a task with a live board listener, no longer re-alarms as stale on every pass. Stale alarms found in one sweep close a single watcher cycle. Open decisions already shown in full and unchanged fold into one count line on ordinary drains, with `--full-decisions` printing every one; after a watcher re-arm the next drain prints every one again, as upstream does.
 - **Clearer refusal.** A held task refused at dispatch names the captain-hold answer step that releases it.
 - **hc workers can be stopped and relaunched.** On the hc backend that the Herdr app uses, `bin/fm-control.sh exit` and `relaunch` now work, so a worker whose context has grown large can be replaced by a fresh one in the same terminal and local copy. The agent-state reading checks the kernel's foreground process group on the terminal instead of trusting hc's own foreground report, which lags a launch by about 400ms. A terminal that hc no longer knows still refuses both verbs; [docs/hc-backend.md](docs/hc-backend.md) lists the limits.
 
@@ -158,6 +161,12 @@ Stamp files such as `.sb-daily-sync-done` and `.weekly-efficiency-done` are runt
 
 ## Staying current with upstream
 
-The fork's commits sit on top of upstream's `main`. `origin` points at upstream and `personal` at this fork; a sync fetches `origin` and replays the fork's commits on the new tip.
+The fork merges upstream's `main` instead of rebasing onto it, so both histories stay connected and the next sync only meets new conflicts.
+In a clone of this fork, `origin` is the fork, and upstream is added for fetching only with `git remote add upstream https://github.com/kunchenguid/firstmate`.
+A sync fetches `upstream`, merges `upstream/main` into a branch cut from the fork's `main`, and lands that branch through a pull request.
 
 The fork's README replaces upstream's, so any upstream README edit conflicts on every sync. Keep this file when resolving it, and read upstream's README for anything new there.
+
+## Documentation
+
+Which audience each document serves, and where a new fact belongs, is set in [docs/documentation-audiences.md](docs/documentation-audiences.md).
