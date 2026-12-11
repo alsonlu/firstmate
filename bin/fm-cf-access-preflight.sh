@@ -8,8 +8,9 @@
 #   fm-cf-access-preflight.sh disarm      remove the shim, its trust binding, and the report record
 #   fm-cf-access-preflight.sh --help
 #
-# config/cf-access-hosts lists one Access host per line (blank lines and # comments ignored). With no
-# file there is nothing to check and every action is silent. For each host the newest
+# config/cf-access-hosts lists one Access host per line (blank lines and # comments ignored), optionally
+# followed by the login URL to print for it when that host is only a token-file name (default
+# https://<host>). With no file there is nothing to check and every action is silent. For each host the newest
 # ~/.cloudflared/<host>-*-token wins; its JWT `exp` claim is read and the token itself is never printed.
 # A host needs a login when it has no token, an unreadable token, or one expiring within
 # FM_CF_ACCESS_MIN_SECS (check default 3600, preflight default 900).
@@ -52,14 +53,12 @@ token_exp() {
     | sed -n 's/.*"exp"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n 1
 }
 
-# Print the hosts that need a login given a minimum remaining lifetime in seconds.
-hosts_needing_login() {
-  local min=$1 host line f exp best now
+logins_needed() {
+  local min=$1 host url line f exp best now
   [ -f "$CONFIG" ] || return 0
   now=$(date +%s)
   while IFS= read -r line || [ -n "$line" ]; do
-    host=${line%%#*}
-    host=$(printf '%s' "$host" | tr -d '[:space:]')
+    read -r host url _ <<< "${line%%#*}"
     [ -n "$host" ] || continue
     best=0
     for f in "$TOKEN_DIR/$host"-*-token; do
@@ -68,7 +67,7 @@ hosts_needing_login() {
       case "$exp" in ''|*[!0-9]*) continue ;; esac
       [ "$exp" -gt "$best" ] && best=$exp
     done
-    [ "$best" -gt $((now + min)) ] || printf '%s\n' "$host"
+    [ "$best" -gt $((now + min)) ] || printf '%s %s\n' "$host" "${url:-https://$host}"
   done < "$CONFIG"
 }
 
@@ -79,14 +78,14 @@ min_secs() {
 }
 
 format_line() {
-  local hosts
-  hosts=$(printf '%s\n' "$1" | sed '/^$/d' | tr '\n' ' ' | sed 's/ $//; s/ /, /g')
-  printf 'cf-access: log in to %s (cloudflared access login https://<host>)\n' "$hosts"
+  local asks
+  asks=$(printf '%s\n' "$1" | sed '/^$/d; s/^\([^ ]*\) \(.*\)$/\1 (cloudflared access login \2)/' | sed '$!s/$/,/' | tr '\n' ' ' | sed 's/ $//')
+  printf 'cf-access: log in to %s\n' "$asks"
 }
 
 action_preflight() {
   local hosts
-  hosts=$(hosts_needing_login "$(min_secs 900)")
+  hosts=$(logins_needed "$(min_secs 900)")
   [ -n "$hosts" ] || return 0
   format_line "$hosts"
   return 1
@@ -94,7 +93,7 @@ action_preflight() {
 
 action_check() {
   local hosts sig
-  hosts=$(hosts_needing_login "$(min_secs 3600)")
+  hosts=$(logins_needed "$(min_secs 3600)")
   if [ -z "$hosts" ]; then
     rm -f -- "$RECORD"
     return 0

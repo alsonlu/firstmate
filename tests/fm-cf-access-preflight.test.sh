@@ -67,6 +67,21 @@ test_newest_token_wins_and_token_not_printed() {
   pass "preflight: newest token wins and token bytes are never printed"
 }
 
+test_message_names_mapped_login_url() {
+  local home out rc
+  home=$(make_home mapped other.example.test)
+  printf '%s  %s  # shares the quarry app\n' "-$HOST" "https://$HOST" >> "$home/config/cf-access-hosts"
+  out=$(run "$home" preflight); rc=$?
+  expect_code 1 "$rc" "both hosts must need a login"
+  case "$out" in *"-$HOST (cloudflared access login https://$HOST)"*) ;; *) fail "mapped host must print its login URL: $out" ;; esac
+  case "$out" in *"https://-$HOST"*) fail "mapped host printed its token-file name as a URL: $out" ;; esac
+  case "$out" in *"other.example.test (cloudflared access login https://other.example.test)"*) ;; *) fail "unmapped host must default to https://<host>: $out" ;; esac
+  make_token "$home" "-$HOST" 7200
+  out=$(run "$home" preflight)
+  case "$out" in *"-$HOST"*) fail "a fresh token under the token-file name must satisfy the mapped host: $out" ;; esac
+  pass "preflight: a mapped host prints its login URL, an unmapped host prints https://<host>"
+}
+
 test_garbage_token_counts_as_missing() {
   local home rc
   home=$(make_home garbage "$HOST")
@@ -131,6 +146,7 @@ test_brief_carries_preflight_only_when_hosts_listed() {
 test_preflight_passes_with_fresh_token
 test_preflight_fails_for_missing_and_expiring
 test_newest_token_wins_and_token_not_printed
+test_message_names_mapped_login_url
 test_garbage_token_counts_as_missing
 test_no_host_file_is_silent
 test_check_wakes_once_then_clears

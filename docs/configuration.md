@@ -2836,6 +2836,7 @@ The files are static, never executed, and local to each home rather than part of
 ## Cloudflare Access sign-ins (config/cf-access-hosts)
 
 `config/cf-access-hosts` is an optional local, gitignored list of Cloudflare Access hosts the review agent signs in to, one host per line, with `#` comments.
+A host may be followed on the same line by the login URL to print for it, for a host that is only the name cloudflared stores the token under; the message otherwise prints `https://<host>`.
 When it is present, `bin/fm-brief.sh` makes every no-mistakes ship brief run `bin/fm-cf-access-preflight.sh preflight` before each `axi run` and `respond`, and a failing preflight becomes one `blocked [key=cf-access]` line, so every waiting lane resumes on the same login.
 `bin/fm-cf-access-preflight.sh arm` also registers `state/cf-access.check.sh`, which wakes once when a listed host has no token or one expiring within the hour.
 The script's header owns the token lookup, thresholds, and report record.
