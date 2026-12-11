@@ -2,7 +2,7 @@
 
 This is a personal fork of [Firstmate](https://github.com/kunchenguid/firstmate). Everything in the upstream README still applies. This page lists only what is different, in one place. The [README](README.md) describes each item in full.
 
-Measured against upstream `main`, the fork changes about 100 files: 70 modified and 30 added.
+Measured against upstream `main`, the fork changes about 104 files: 72 modified and 32 added.
 
 ## Changed behavior
 
@@ -16,7 +16,7 @@ Measured against upstream `main`, the fork changes about 100 files: 70 modified 
 | Merge safety | Green checks | A PR touching a sensitive path is refused until a blast-radius report names the head about to merge. |
 | Deploys | Merge is the end | A deploy watch polls prod until it contains the merge commit, and wakes you if it never does. |
 | hc backend | Workers cannot be relaunched | `fm-control exit` and `relaunch` work, so an oversized worker is replaced in the same terminal. |
-| Session hooks | None | A long sleep is refused in favor of the armable wait, a live review board is never reopened, and status questions are answered from the record. |
+| Session hooks | None | A long sleep is refused in favor of the armable wait, a live review board is never reopened, status questions are answered from the record, and an opt-in guard stops a question to you that has no card on Chartroom. |
 | Wake handling | Repeats unchanged alarms | Unchanged open decisions fold into one count, and one sweep's stale alarms close a single cycle. |
 | Speed | Per-batch worker slots | The fleet snapshot refills slots as workers exit, and `--changed` test selection scans once per name. |
 | Keep-awake | None | The watcher holds `caffeinate -i` while work is in flight on macOS. |
