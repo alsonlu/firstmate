@@ -2531,15 +2531,35 @@ finished_parked_refusal_logged() {  # <case-state> <reason>
     || fail "a refused exemption did not log '$2': $(cat "$1/.watch-triage.log" 2>/dev/null)"
 }
 
+open_decision_realarms_after_interval() {  # <case-state>
+  local state=$1 dir=${1%/state} window=test:fm-parked key out pid
+  key=$(watch_window_key "$window")
+  out="$dir/watch.out"
+  grep -F "absorbed stale (open captain call or decision already surfaced for this status" "$state/.watch-triage.log" >/dev/null \
+    || fail "the absorbed open-decision redraw left no absorb log line: $(cat "$state/.watch-triage.log" 2>/dev/null)"
+  [ -s "$state/.paused-resurfaced-$key" ] || fail "the open decision's first alarm recorded no re-surface bound"
+  ack_stopped_cycle "$state" || fail "could not acknowledge the absorbed open-decision redraw"
+  set_mtime "$(( $(date +%s) - 1000 ))" "$state/.paused-resurfaced-$key"
+  printf 'finished, sitting at the prompt (redrawn again)' > "$dir/pane.txt"
+  printf '%s' "$(hash_text "$(cat "$dir/pane.txt")")" > "$state/.hash-$key"
+  printf '1\n' > "$state/.count-$key"
+  : > "$out"
+  watch_bg "$state" "$dir/fakebin" "$out" env FM_PAUSE_RESURFACE_SECS=600 FM_CONFIG_OVERRIDE="$dir/config" FM_FAKE_TMUX_WINDOW="$window" \
+    FM_FAKE_TMUX_CAPTURE="$dir/pane.txt" FM_FAKE_CREW_STATE='state: done · source: run-step · checks green: PR ready for review'
+  pid=$!
+  wait_for_exit "$pid" 100 || { reap "$pid"; fail "a lane waiting on its own open decision did not re-alarm after the re-surface interval"; }
+  grep -F "stale: $window" "$out" >/dev/null || fail "the open decision's re-alarm printed no stale wake: $(cat "$out")"
+}
+
 test_finished_parked_refusals_name_their_signal() {
   local redraw picker
   redraw="$TMP_ROOT/finished-parked-refusal-redraw.txt"
   printf 'finished, sitting at the prompt (redrawn)' > "$redraw"
-  # A decision the worker is waiting on is not a terminal verdict.
-  finished_parked_redraw_alarms refuse-needs-decision 'needs-decision: pick option A or B' \
-    'state: done · source: run-step · checks green: PR ready for review' "$redraw" claude \
-    || fail "a lane whose last record is an open decision stopped alarming on a redraw"
-  finished_parked_refusal_logged "$FINISHED_PARKED_CASE_STATE" 'terminal record: last record is needs-decision'
+  if finished_parked_redraw_alarms refuse-needs-decision 'needs-decision: pick option A or B' \
+    'state: done · source: run-step · checks green: PR ready for review' "$redraw" claude; then
+    fail "a lane waiting on its own open decision alarmed again on a redraw inside the re-surface interval"
+  fi
+  open_decision_realarms_after_interval "$FINISHED_PARKED_CASE_STATE"
   # A lane kind whose done line does not close its decisions still holds the
   # blocker it reported before that line.
   FINISHED_PARKED_KIND=custom finished_parked_redraw_alarms refuse-open-blocker \
@@ -2568,7 +2588,7 @@ test_finished_parked_refusals_name_their_signal() {
     'state: done · source: status-log · ready in branch fm/parked' "$redraw" '' \
     || fail "a done lane with no recognised idle verdict stopped alarming on a redraw"
   finished_parked_refusal_logged "$FINISHED_PARKED_CASE_STATE" 'idle pane: busy-state verdict is unknown missing'
-  pass "finished-and-parked exemption is refused, with the refusing signal logged, for open decisions, blockers, background work, and unrecognised verdicts"
+  pass "finished-and-parked exemption is refused, with the refusing signal logged, for blockers, background work, and unrecognised verdicts; an open decision keeps its re-surface bound"
 }
 
 # --- stale pane, STALE terminal status overridden by an active run: absorbed ---
