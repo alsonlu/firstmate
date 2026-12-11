@@ -10,7 +10,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | Firstmate's code, private files, or project location | [FM_HOME](#fm_home) and [operational home layout](#operational-home-layout-and-state) |
 | Task windows and worker tools | [Runtime backend](#runtime-backend-configbackend--fm_backend) and [harness support](#harness-support) |
 | Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [several Codex accounts](#several-codex-accounts-configcodex-accounts), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
-| Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), [external memory tiers](#external-memory-tiers-memory-layering-section), [record export](#record-export-configrecord-export-root), [startup memory budget](#startup-memory-budget-configstartup-memory-budget), and [stow guard](#stow-guard-configstow-guard) |
+| Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), [external memory tiers](#external-memory-tiers-memory-layering-section), [record export](#record-export-configrecord-export-root), [startup memory budget](#startup-memory-budget-configstartup-memory-budget), [stow guard](#stow-guard-configstow-guard), and [chat question guard](#chat-question-guard-configchat-question-guard) |
 | Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [freshness gate](#freshness-gate-configfm-ask-freshness), and [Calm preference](#calm-preference-configcalm) |
 | Persistent secondmates | [Secondmate routes](#secondmate-routes-datasecondmatesmd) |
 | Review bots on owned GitHub pull requests | [Contribution review bots](#contribution-review-bots-configcontribution-review-bots) |
@@ -1598,6 +1598,22 @@ Optional lines are `tokens=<n>` and `hours=<n>`.
 An unusable value keeps its default.
 Remove the file to turn the ask off.
 The script header owns the transcript read, the state file, and the block message.
+
+## Chat question guard (config/chat-question-guard)
+
+`config/chat-question-guard` is an optional local, gitignored file that stops a Claude primary from asking the captain a question in chat that has no card on the Chartroom board.
+Without the file the session is unchanged.
+
+With the file present, the Claude Stop hook `bin/fm-chat-question-guard.sh` reads the reply that ends the turn.
+When that reply asks the captain for a decision or a go-ahead, and neither the board's needs list nor the backlog's captain holds gained a card during that turn, it blocks the turn end once and names `fm-captain-hold.sh --origin` and a `questions-<n>.md` round.
+A reply that only reports status does not count, and neither does a question inside quoted evidence.
+It blocks at most once per turn and never on a continuation stop.
+An unreachable board, a hook error, or a missing tool does not block the turn.
+It runs for a plain Claude primary checkout of this home and stays silent in a crew worktree and in a marked secondmate home, for the same reason as the stow guard.
+The file is per home and is not inherited.
+An optional `port=<n>` line names the board's port; without it the hook uses `CHARTROOM_PORT`, else Chartroom's default 4391.
+Remove the file to turn the guard off.
+`bin/fm-chat-question-guard.sh --help` owns the detector, the board and backlog reads, the state file, and the block message.
 
 ## Self-update source (config/self-update-source)
 
