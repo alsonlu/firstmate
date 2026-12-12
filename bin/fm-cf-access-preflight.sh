@@ -8,9 +8,8 @@
 #   fm-cf-access-preflight.sh disarm      remove the shim, its trust binding, and the report record
 #   fm-cf-access-preflight.sh --help
 #
-# config/cf-access-hosts lists one Access host per line (blank lines and # comments ignored), optionally
-# followed by the login URL to print for it when that host is only a token-file name (default
-# https://<host>). With no file there is nothing to check and every action is silent. For each host the newest
+# config/cf-access-hosts lists one Access host per line (blank lines and # comments ignored). With no
+# file there is nothing to check and every action is silent. For each host the newest
 # ~/.cloudflared/<host>-*-token wins; its JWT `exp` claim is read and the token itself is never printed.
 # A host needs a login when it has no token, an unreadable token, or one expiring within
 # FM_CF_ACCESS_MIN_SECS (check default 3600, preflight default 900).
