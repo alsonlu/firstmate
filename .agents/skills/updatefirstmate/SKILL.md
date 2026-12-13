@@ -34,6 +34,8 @@ It never forces, never creates a merge commit, and never stashes.
 A clean secondmate divergence advances with `reset --keep` only when a three-way tree proof shows its complete local result is already present at the target, which recognizes squash-merged contributions without discarding unique content.
 Every other dirty, diverged, offline, or wrong-branch target is skipped and reported, and a genuine divergence leaves a durable `state/.secondmate-update-reconcile/<id>.pending` record that future bootstrap and update passes surface until convergence clears it.
 A tracked-files fast-forward leaves the gitignored operational dirs (data/, state/, config/, projects/, .no-mistakes/) untouched, so a secondmate's in-flight work is never disrupted.
+A worker that merges or replays upstream on a branch changes nothing the fleet runs until that branch lands, so start it at once and hold only the landing until the live work that the change could disturb has finished.
+Name each worker you wait on and what it shares with the change.
 This touches only the firstmate repo and its own worktrees, never anything under `projects/`.
 
 ## What it does
