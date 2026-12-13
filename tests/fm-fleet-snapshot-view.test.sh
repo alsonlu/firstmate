@@ -603,7 +603,10 @@ test_backlog_tasks_axi_forms_and_overrides() {
 - [x] done-comma - Done Comma Task https://github.com/kunchenguid/firstmate/pull/42 (repo: gamma, merged 2026-07-09) (kind: ship)
 - [x] done-bracket-pr - Done Bracket PR - <https://github.com/kunchenguid/firstmate/pull/43> (repo: gamma, merged 2026-07-12) (kind: ship)
 - [x] reported-comma - Reported Scout data/reported-comma/report.md (repo: gamma, reported 2026-07-10) (kind: scout)
-- [x] done-note - Done Note local main (repo: delta, done 2026-07-11) (kind: ship)
+- [x] done-note - Done Note (repo: delta, done 2026-07-11) (kind: ship)
+  local main
+- [x] done-dash-note - Done Dash Note - local main (repo: delta, done 2026-07-11) (kind: ship)
+- [x] prose-local-main - Land the fix on local main (repo: delta, done 2026-07-11) (kind: ship)
 EOF
   printf '# Bold Scout\n' > "$data/bold-task/report.md"
   fm_write_meta "$home/state/bold-task.meta" \
@@ -703,6 +706,14 @@ EOF
       and .done == "2026-07-11"
       and .completion == {verb:"done",date:"2026-07-11"}
   ' >/dev/null || fail "done closure metadata did not parse"
+  printf '%s' "$out" | jq -e '
+    .backlog.records[] | select(.id == "done-dash-note")
+    | .title == "Done Dash Note" and .local_note == "local main"
+  ' >/dev/null || fail "a dash-separated local main delivery marker was not read"
+  printf '%s' "$out" | jq -e '
+    .backlog.records[] | select(.id == "prose-local-main")
+    | .title == "Land the fix on local main" and .local_note == null
+  ' >/dev/null || fail "title prose ending in local main was stripped or read as a delivery marker"
   printf '%s' "$out" | jq -e --arg data "$data" '
     .tasks[] | select(.id == "bold-task")
     | .backlog.id == "bold-task"
