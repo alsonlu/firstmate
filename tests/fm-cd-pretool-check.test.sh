@@ -239,6 +239,21 @@ test_fires_in_secondmate_home() {
   pass "cd-guard: fires in a secondmate home (its own primary session is a primary)"
 }
 
+test_fires_in_subfolder_home() {
+  local base dir out rc
+  base="$TMP_ROOT/subfolder-base"
+  git init -q "$base"
+  git -C "$base" commit -q --allow-empty -m init
+  dir="$base/firstmate"
+  mkdir -p "$dir"
+  : > "$dir/AGENTS.md"
+  install_cd_scripts "$dir"
+  out=$("$dir/bin/fm-cd-pretool-check.sh" --claude --command 'cd projects/foo' 2>&1); rc=$?
+  expect_code 2 "$rc" "cd-guard must fire in a home that is a subfolder of its repo"
+  assert_contains "$out" '[persistent-cd]' "subfolder-home block must carry the reason code"
+  pass "cd-guard: fires in a home that is a subfolder of its repo"
+}
+
 test_inert_in_child_worktree() {
   local base dir out rc
   base="$TMP_ROOT/child-base"
@@ -530,6 +545,7 @@ test_scripts_are_shellcheck_clean() {
 
 test_full_acceptance_matrix
 test_fires_in_secondmate_home
+test_fires_in_subfolder_home
 test_inert_in_child_worktree
 test_inert_when_not_firstmate_repo
 test_inert_when_not_a_git_repo

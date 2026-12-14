@@ -32,6 +32,38 @@ test_shared_primary_scope_excludes_task_workers() {
   pass "shared primary scope is inert for task workers and active for the primary session"
 }
 
+test_primary_scope_recognises_subfolder_home() {
+  local repo home linked status
+  repo="$TMP_ROOT/subfolder-repo"
+  fm_git_init_commit "$repo"
+  home="$repo/firstmate"
+  mkdir -p "$home/bin"
+  printf '# Firstmate scope fixture\n' > "$home/AGENTS.md"
+  mkdir -p "$repo/bin"
+  printf '# Firstmate scope fixture\n' > "$repo/AGENTS.md"
+  linked="$TMP_ROOT/subfolder-linked"
+  git -C "$repo" worktree add --quiet -b fm/subfolder-linked "$linked"
+  mkdir -p "$linked/bin"
+  printf '# Firstmate scope fixture\n' > "$linked/AGENTS.md"
+
+  # shellcheck disable=SC2016 # single quotes intentional: $1/$2 expand inside the bash -c script, not here
+  env -u FM_TASK_ID bash -c '. "$1"; fm_primary_root_matches "$2"' \
+    _ "$ROOT/bin/fm-primary-scope-lib.sh" "$home" >/dev/null 2>&1
+  status=$?
+  [ "$status" -eq 0 ] || fail "home that is a subfolder of its repo exited $status, not 0"
+
+  env -u FM_TASK_ID bash -c '. "$1"; fm_primary_root_matches "$2"' \
+    _ "$ROOT/bin/fm-primary-scope-lib.sh" "$repo" >/dev/null 2>&1
+  status=$?
+  [ "$status" -eq 0 ] || fail "repo-root home exited $status, not 0"
+
+  env -u FM_TASK_ID bash -c '. "$1"; fm_primary_root_matches "$2"' \
+    _ "$ROOT/bin/fm-primary-scope-lib.sh" "$linked" >/dev/null 2>&1
+  status=$?
+  [ "$status" -eq 1 ] || fail "linked worktree exited $status, not 1"
+  pass "primary scope matches a subfolder home and a repo-root home, and rejects a linked worktree"
+}
+
 install_command_hook_fixture() { # <root> <registration>
   local root=$1 registration=$2 script
   mkdir -p "$root/bin" "$root/$(dirname "$registration")"
@@ -356,6 +388,7 @@ test_pi_and_omp_extension_scope() {
 }
 
 test_shared_primary_scope_excludes_task_workers
+test_primary_scope_recognises_subfolder_home
 test_command_hook_families_respect_task_scope
 test_cursor_hook_output_excludes_login_profile
 test_opencode_plugin_scope

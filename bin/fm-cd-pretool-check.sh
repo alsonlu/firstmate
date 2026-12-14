@@ -193,7 +193,7 @@ FM_ROOT=${FM_ROOT_OVERRIDE:-$(CDPATH='' cd -- "$SCRIPT_DIR/.." 2>/dev/null && pw
 command -v git >/dev/null 2>&1 || exit 0
 # One rev-parse prints git-dir then git-common-dir, one per line, so the two
 # are equal exactly when the output is one value, a newline, and that value.
-GIT_DIRS=$(git -C "$FM_ROOT" rev-parse --git-dir --git-common-dir 2>/dev/null) || exit 0
+GIT_DIRS=$(git -C "$FM_ROOT" rev-parse --path-format=absolute --git-dir --git-common-dir 2>/dev/null) || exit 0
 HALF=$(( (${#GIT_DIRS} - 1) / 2 ))
 [ "$GIT_DIRS" = "${GIT_DIRS:0:HALF}"$'\n'"${GIT_DIRS:0:HALF}" ] || exit 0
 
